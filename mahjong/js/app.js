@@ -1,10 +1,10 @@
-import * as E from './engine.js?v=3';
-import { decide, maybeEmote } from './ai.js?v=3';
-import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=3';
-import { timeoutAction } from './timeout.js?v=3';
-import { tileSVG } from './tiles.js?v=3';
-import * as A from './audio.js?v=3';
-import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=3';
+import * as E from './engine.js?v=4';
+import { decide, maybeEmote } from './ai.js?v=4';
+import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=4';
+import { timeoutAction } from './timeout.js?v=4';
+import { tileSVG } from './tiles.js?v=4';
+import * as A from './audio.js?v=4';
+import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=4';
 
 const $ = (s) => document.querySelector(s);
 const POS = ['bottom', 'right', 'top', 'left'];
@@ -106,6 +106,9 @@ function migrate(g) {
   if (!g.strength) g.strength = START_STRENGTH;
   if (!Array.isArray(g.perf)) g.perf = [];
   delete g.levels;
+  // 舊版允許籌碼是負的 → 拉回 0；若那一局結束時有人已經輸光，這場就算結束
+  E.fixNegativeScores(g.state);
+  E.finalizeBustIfNeeded(g.state);
   return g;
 }
 
@@ -638,7 +641,9 @@ function showResult() {
   const s = st();
   const r = s.result;
   if (!r) return;
+  const bustMsg = (r.bust && r.bust.length) ? `${r.bust.map((x) => esc(nameOf(x))).join('、')} 籌碼輸光了，這場結束` : '';
   let html = '';
+  if (bustMsg) html += `<p class="bust-note">💸 ${bustMsg}${r.gameOverByRounds ? '（圈數也打完了）' : ''}</p>`;
   if (r.type === 'draw') {
     html += `<h2>流局</h2><p class="res-who" style="text-align:center">牌摸完了，沒有人胡。莊家連莊。</p>`;
   } else {
@@ -657,15 +662,24 @@ function showResult() {
       const extras = w.perPayer.filter((x) => x.extraItems && x.extraItems.length);
       if (extras.length) html += `<div class="tai-list">${extras.map((x) => x.extraItems.map((it) => `<div><span>${esc(it.name)}（${esc(nameOf(x.seat))}付）</span><b>${it.tai} 台</b></div>`).join('')).join('')}</div>`;
       const amts = [...new Set(w.perPayer.map((x) => x.tai))];
-      if (amts.length === 1) {
+      const anyCap = w.perPayer.some((x) => x.capped);
+      const paidTxt = (x) => x.capped
+        ? `<span class="cap-note">${esc(nameOf(x.seat))}${x.paidStart > 0 ? ` 只剩 ${x.paidStart.toLocaleString('zh-TW')}` : ' 沒有籌碼'}，付到 0（原本要付 ${x.owed.toLocaleString('zh-TW')}）</span>`
+        : `${esc(nameOf(x.seat))}付 ${x.amount.toLocaleString('zh-TW')}`;
+      if (amts.length === 1 && !anyCap) {
         const t = amts[0];
         html += `<div class="tai-total">共 ${t} 台：底 ${s.rules.base} ＋ ${t} 台 × ${s.rules.perTai} ＝ ${(s.rules.base + t * s.rules.perTai).toLocaleString('zh-TW')}${w.perPayer.length > 1 ? '，三家各付' : ''}</div></div>`;
-      } else {
+      } else if (!anyCap) {
         html += `<div class="tai-total">${w.perPayer.map((x) => `${esc(nameOf(x.seat))}付 ${x.tai} 台＝${x.amount.toLocaleString('zh-TW')}`).join('；')}</div></div>`;
+      } else {
+        const t0 = w.perPayer[0];
+        const got = w.perPayer.reduce((a, x) => a + x.amount, 0);
+        html += `<div class="tai-total">${amts.length === 1 ? `每家應付 底 ${s.rules.base} ＋ ${t0.tai} 台 × ${s.rules.perTai} ＝ ${(s.rules.base + t0.tai * s.rules.perTai).toLocaleString('zh-TW')}。` : ''}${w.perPayer.map(paidTxt).join('<span class="sep">；</span>')}<span class="sep">。</span>${esc(nameOf(w.seat))} 共拿到 ${got.toLocaleString('zh-TW')}</div></div>`;
       }
     }
   }
   if (r.forcedPass) html += `<p class="adapt-note">莊家已經連莊 9 次，依規定換下一家當莊。</p>`;
+
   html += `<div class="pay-grid">${[0, 1, 2, 3].map((i) => `<div>${esc(nameOf(i))}<br><span class="${r.payments[i] > 0 ? 'plus' : r.payments[i] < 0 ? 'minus' : ''}">${r.payments[i] ? fmt(r.payments[i]) : '±0'}</span><br>💰${s.scores[i].toLocaleString('zh-TW')}</div>`).join('')}</div>`;
   const over = s.phase === 'gameEnd';
   const ad = G.lastAdapt;
@@ -698,7 +712,8 @@ function showStandings() {
   const s = st();
   const order = [0, 1, 2, 3].sort((a, b) => s.scores[b] - s.scores[a]);
   const medal = ['👑', '🥈', '🥉', '4'];
-  let html = `<h2>總成績</h2><div class="stand">${order.map((seat, i) => `<div><span class="rk">${medal[i]}</span><span class="nm">${esc(nameOf(seat))}${seat === 0 ? '（你）' : ''}</span><span class="${s.scores[seat] - s.rules.startChips >= 0 ? 'plus' : 'minus'}">${fmt(s.scores[seat] - s.rules.startChips)}</span><span>💰${s.scores[seat].toLocaleString('zh-TW')}</span></div>`).join('')}</div>`;
+  const bust = s.result && s.result.bust;
+  let html = `<h2>總成績</h2>${bust && bust.length ? `<p class="bust-note">💸 ${bust.map((x) => esc(nameOf(x))).join('、')} 籌碼輸光了，這場結束</p>` : ''}<div class="stand">${order.map((seat, i) => `<div><span class="rk">${medal[i]}</span><span class="nm">${esc(nameOf(seat))}${seat === 0 ? '（你）' : ''}</span><span class="${s.scores[seat] - s.rules.startChips >= 0 ? 'plus' : 'minus'}">${fmt(s.scores[seat] - s.rules.startChips)}</span><span>💰${s.scores[seat].toLocaleString('zh-TW')}</span></div>`).join('')}</div>`;
   html += `<p style="text-align:center;font-size:20px">共打了 ${s.handNo} 局</p><div class="modal-btns"><button class="btn gold big" id="againBtn">再玩一場</button><button class="btn green big" id="homeBtn">回到設定</button></div>`;
   openModal(html);
   $('#againBtn').onclick = () => { closeModal(); newGame(); };

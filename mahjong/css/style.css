@@ -247,3 +247,9 @@ button { font-family: inherit; cursor: pointer; }
 .ting-tag { font-size: clamp(14px, 1.6vw, 20px); background: #ff5fa2; color: #fff; padding: 0 8px; }
 @media (orientation: landscape) and (max-height: 500px) { .act.ting { font-size: 26px; } .ting-badge { font-size: 15px; padding: 0 6px; } .guo-badge { font-size: 13px; padding: 0 6px; } .hint.big { font-size: 15px; } }
 @media (orientation: portrait) { .act.ting { font-size: 30px; } }
+
+/* 輸到 0 為止 */
+.cap-note { display: inline-block; background: #fff3b0; color: #7a1a05; border-radius: 8px; padding: 0 8px; font-weight: 900; }
+.bust-note { text-align: center; font-size: clamp(24px, 3vw, 36px); font-weight: 900; color: #fff; background: linear-gradient(#e0451e, #a3260c); border: 3px solid #fff3b0; border-radius: 16px; padding: 8px 14px; margin: 10px 0; }
+.tai-total .sep { margin: 0 2px 0 0; }
+.tai-total .cap-note { margin: 2px 2px; }

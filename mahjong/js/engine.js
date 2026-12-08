@@ -10,6 +10,7 @@ export const RULES = {
   kongReserve: 1,     // 每槓一次海底多留一張
   noClaimLast: 3,     // 海底剩三張內不得吃、碰、槓別人的牌
   maxStreak: 9,       // 最多連九莊
+  capToZero: true,    // 輸家只能付到 0（贏家只拿到實際付的），有人到 0 這場結束
 };
 
 export const NUM_ZH = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
@@ -950,8 +951,55 @@ function settleFlowerWin(state, w) {
   return finishWin(state, { type: 'win', selfDraw, loser, winners: out, payments }, [w.seat]);
 }
 
+// 付款人只能付到籌碼 0（神來也「其它重要事項」：贏家只能拿取輸家剩下的所有金額扣至零為止）。
+// 自摸時每一家分開算：各自付 min(應付, 自己的籌碼)。
+function capPayments(state, result) {
+  const capped = [];
+  for (const w of result.winners) {
+    for (const pp of w.perPayer) {
+      const have = Math.max(0, state.scores[pp.seat]);   // 這一局付款前的籌碼（result.payments 還沒加進 scores）
+      const paid = Math.max(0, Math.min(pp.amount, have));
+      pp.owed = pp.amount;
+      pp.amount = paid;
+      pp.capped = paid < pp.owed;
+      pp.paidStart = have;   // 這一局付款前，付款人剩多少籌碼
+      if (pp.capped) {
+        const diff = pp.owed - paid;
+        result.payments[pp.seat] += diff;
+        result.payments[w.seat] -= diff;
+        capped.push({ seat: pp.seat, winner: w.seat, owed: pp.owed, paid, remaining: have });
+      }
+    }
+  }
+  result.capped = capped;
+  result.cappedTotal = capped.reduce((a, c) => a + (c.owed - c.paid), 0);
+}
+
+// 舊版存檔可能有負的籌碼：讀檔時拉回 0
+export function fixNegativeScores(state) {
+  let changed = false;
+  for (let s = 0; s < 4; s++) if (state.scores[s] < 0) { state.scores[s] = 0; changed = true; }
+  return changed;
+}
+
+// 存檔在結算畫面、而且有人已經輸光 → 這場其實已經結束
+export function finalizeBustIfNeeded(state) {
+  if (state.rules.capToZero === false) return false;
+  if (state.phase !== 'handEnd' && state.phase !== 'gameEnd') return false;
+  const bust = [0, 1, 2, 3].filter((x) => state.scores[x] <= 0);
+  if (!bust.length) return false;
+  if (state.result) state.result.bust = state.result.bust || bust;
+  if (state.phase !== 'gameEnd') {
+    state.phase = 'gameEnd';
+    if (state.result) state.result.gameOver = true;
+  }
+  return true;
+}
+
 function finishWin(state, result, winnerSeats) {
   const h = state.hand;
+  // 輸到 0 為止（神來也）：付款人的籌碼不夠時，只付到 0；贏家只拿到實際付的總額
+  if (state.rules.capToZero !== false) capPayments(state, result);
   for (let s = 0; s < 4; s++) state.scores[s] += result.payments[s];
   state.phase = 'handEnd';
   state.result = result;
@@ -985,6 +1033,14 @@ function advanceDealer(state, dealerKeeps) {
     state.phase = 'gameEnd';
     state.result.gameOver = true;
     ev(state, { type: 'gameEnd' });
+  }
+  // 有人籌碼輸光（0）→ 這場結束
+  const bust = [0, 1, 2, 3].filter((x) => state.scores[x] <= 0);
+  if (bust.length) {
+    state.result.bust = bust;
+    if (state.result.gameOver) state.result.gameOverByRounds = true;   // 本來就打完圈數
+    if (state.phase !== 'gameEnd') { state.phase = 'gameEnd'; state.result.gameOver = true; }
+    ev(state, { type: 'bust', seats: bust });
   }
 }
 
