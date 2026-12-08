@@ -1,5 +1,5 @@
 // 電腦玩家：只拿 getView() 的視角（看不到別人的手牌與牌牆）。
-import { countsOf, shanten, visibleCounts, isHonor, suitOf, waitsOf, seatWind as _sw } from './engine.js';
+import { countsOf, shanten, visibleCounts, isHonor, suitOf, waitsOf, seatWind as _sw } from './engine.js?v=3';
 
 const rand = (rng) => (rng ? rng() : Math.random());
 
@@ -60,12 +60,13 @@ function danger(view, k, vis, th) {
   return d;
 }
 
-export function chooseDiscard(view, level, rng) {
+export function chooseDiscard(view, level, rng, allowed) {
   const me = view.players[view.seat];
   const hand = me.hand;
   const ns = needSets(view);
   const counts = countsOf(hand);
-  const kinds = [...new Set(hand)];
+  let kinds = [...new Set(hand)];
+  if (allowed && allowed.length) kinds = kinds.filter((k) => allowed.includes(k));   // 吃碰後不能打同張等限制
   if (level === 'easy') {
     // 大致合法亂打：七成挑孤張，其餘依向聽
     if (rand(rng) < 0.45) {
@@ -149,6 +150,12 @@ export function decide(view, legal, level = 'normal', rng) {
   if (byType('tsumo').length) return byType('tsumo')[0];
   if (byType('hu').length) return byType('hu')[0];
   if (view.phase === 'discard') {
+    const discards = byType('discard').filter((a) => !a.ting);
+    if (me.declared) {
+      // 宣告聽牌後：能補槓就補槓（神來也會自動補槓），否則打出剛摸的牌
+      const k = byType('kkong')[0] || byType('akong')[0];
+      return k || discards[0];
+    }
     const counts = countsOf(me.hand);
     const base = (() => { let b = 99; for (const k of new Set(me.hand)) { counts[k]--; b = Math.min(b, shanten(counts, ns)); counts[k]++; } return b; })();
     for (const a of [...byType('akong'), ...byType('kkong')]) {
@@ -161,7 +168,11 @@ export function decide(view, legal, level = 'normal', rng) {
       if (a.type === 'akong') after = shanten(c, ns2) - 0; else after = shanten(c, ns2);
       if (after <= base) return a;
     }
-    return { type: 'discard', seat: view.seat, tile: chooseDiscard(view, level, rng) };
+    const allowed = [...new Set(discards.map((a) => a.tile))];
+    const tile = chooseDiscard(view, level, rng, allowed);
+    const ting = byType('discard').find((a) => a.ting && a.tile === tile);
+    if (ting && shouldDeclare(view, tile, level, rng)) return ting;
+    return { type: 'discard', seat: view.seat, tile };
   }
   // 吃碰槓判斷
   const claimOpts = legal.filter((a) => a.type === 'pon' || a.type === 'chi' || a.type === 'mkong');
@@ -200,6 +211,24 @@ export function decide(view, legal, level = 'normal', rng) {
     }
   }
   return best ? best.a : pass;
+}
+
+// 要不要宣告聽牌：聽的牌還剩幾張「沒看到」夠多才宣告（宣告後手牌鎖死、不能再換牌）。
+// 打第一張就聽（地聽 4 台）很划算，困難電腦一定宣告。
+export function shouldDeclare(view, tile, level, rng) {
+  const me = view.players[view.seat];
+  const c = countsOf(me.hand);
+  c[tile]--;
+  const waits = waitsOf(c, needSets(view));
+  if (!waits.length) return false;
+  const vis = visibleCounts(view);
+  vis[tile]--;  // 打出去的那張還沒進河
+  const live = waits.reduce((n, k) => n + Math.max(0, 4 - vis[k] - (k === tile ? 1 : 0)), 0);
+  const first = me.discards.length === 0 && me.melds.length === 0;
+  if (level === 'easy') return live > 0 && rand(rng) < 0.5;
+  if (first) return live >= (level === 'hard' ? 1 : 2);
+  if (level === 'hard') return live >= 4 || (live >= 2 && view.remaining < 24);
+  return live >= 3;
 }
 
 // 偶爾發表情

@@ -1,6 +1,8 @@
 // 原創麻將牌面（SVG 自繪）。viewBox 60x80。
 const FONT = `'Noto Serif TC','Noto Serif CJK TC','Source Han Serif TC','PMingLiU','MingLiU','Songti TC','Microsoft JhengHei',serif`;
 const NUM = '一二三四五六七八九';
+// 花牌角落數字＝對應的座位（1東 2南 3西 4北）：春1 夏2 秋3 冬4、梅1 蘭2 菊3 竹4
+export const FLOWER_NUM = [1, 2, 3, 4, 1, 2, 4, 3];
 const RED = '#c8102e', GREEN = '#0b7a3b', BLUE = '#1240a8', NAVY = '#141c3a';
 
 function txt(x, y, s, size, color, extra = '') {
@@ -76,7 +78,7 @@ function face(k, corner) {
   const f = k - 34;
   const col = f < 4 ? ['#2e8b3d', '#d2691e', '#b8860b', '#1f5fa8'][f] : ['#c2185b', '#7b1fa2', '#2e7d32', '#e09100'][f - 4];
   const petals = [0, 1, 2, 3, 4].map((i) => { const a = (i * 2 * Math.PI) / 5 - Math.PI / 2; return `<circle cx="${47 + 4 * Math.cos(a)}" cy="${66 + 4 * Math.sin(a)}" r="3" fill="${col}" opacity=".85"/>`; }).join('');
-  return txt(30, 38, '春夏秋冬梅蘭竹菊'[f], 36, col) + txt(12, 13, String((f % 4) + 1), 13, RED, 'font-family="Arial,sans-serif"') + petals + `<circle cx="47" cy="66" r="2" fill="#ffd54a"/>`;
+  return txt(30, 38, '春夏秋冬梅蘭竹菊'[f], 36, col) + txt(12, 13, String(FLOWER_NUM[f]), 13, RED, 'font-family="Arial,sans-serif"') + petals + `<circle cx="47" cy="66" r="2" fill="#ffd54a"/>`;
 }
 function cornerNum(n) {
   return `<text x="7" y="10" font-family="Arial,Helvetica,sans-serif" font-weight="700" font-size="10" fill="#555" text-anchor="middle" dominant-baseline="central">${n}</text>`;

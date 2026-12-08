@@ -1,10 +1,10 @@
-import * as E from './engine.js';
-import { decide, maybeEmote } from './ai.js';
-import { recordHand, evaluate, START_STRENGTH } from './adaptive.js';
-import { timeoutAction } from './timeout.js';
-import { tileSVG } from './tiles.js';
-import * as A from './audio.js';
-import { TAI_TABLE, RULE_NOTES } from './taitable.js';
+import * as E from './engine.js?v=3';
+import { decide, maybeEmote } from './ai.js?v=3';
+import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=3';
+import { timeoutAction } from './timeout.js?v=3';
+import { tileSVG } from './tiles.js?v=3';
+import * as A from './audio.js?v=3';
+import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=3';
 
 const $ = (s) => document.querySelector(s);
 const POS = ['bottom', 'right', 'top', 'left'];
@@ -32,6 +32,7 @@ let autoPlay = false;   // 「自動打牌」：不存檔，重開一定是關�
 let handUsedAuto = false; // 這一局有開過自動打牌（不計入自動難度的評估）
 let lastSeq = 0;
 let selected = -1;      // 手牌選取（顯示順序索引）
+let tingMode = false;   // 按了「聽牌」，等你選要打哪一張
 let aiTimer = null;
 let resultTimer = null;
 let wasTenpai = false;
@@ -205,7 +206,7 @@ function renderOpp(seat, turnSeat) {
   const backs = Math.min(p.hand.length, 17);
   el.classList.toggle('turn', turnSeat === seat);
   el.innerHTML = `
-    <div class="pinfo">${windBadge(seat)}<span class="pname">${esc(nameOf(seat))}</span></div>
+    <div class="pinfo">${windBadge(seat)}<span class="pname">${esc(nameOf(seat))}</span>${p.declared ? `<span class="ting-tag">${p.declaredFirst ? '地聽' : '聽'}</span>` : ''}</div>
     <div class="pinfo"><span class="chips">💰${s.scores[seat].toLocaleString('zh-TW')}</span><span class="hcount">手牌 ${p.hand.length} 張</span></div>
     ${p.melds.length ? `<div class="melds">${meldsHTML(p, ow, reveal)}</div>` : ''}
     ${p.flowers.length ? `<div class="flowers">${flowersHTML(p, 'calc(var(--ow) * .8)')}</div>` : ''}
@@ -253,10 +254,16 @@ function renderMe(turnSeat, pend) {
   const { tiles, drawnIdx } = myDisplay();
   if (selected >= tiles.length) selected = -1;
   const waits = tenpaiWaits();
+  const legalNow = myTurn ? E.legalActions(s, 0) : [];
+  const okTiles = new Set(legalNow.filter((a) => a.type === 'discard' && !a.ting).map((a) => a.tile));
+  const tingTiles = new Set(legalNow.filter((a) => a.ting).map((a) => a.tile));
+  if (!tingTiles.size) tingMode = false;
   $('#myBar').classList.toggle('turn', myTurn);
   $('#myBar').innerHTML = `${windBadge(0)}<span class="pname">${esc(nameOf(0))}</span><span class="chips">💰${s.scores[0].toLocaleString('zh-TW')}</span>
     ${p.flowers.length ? `<span class="flowers">${flowersHTML(p, 'calc(var(--mw) * .8)')}</span>` : ''}
     ${p.melds.length ? `<span class="melds">${meldsHTML(p, 'var(--mw)', true)}</span>` : ''}
+    ${p.declared ? `<span class="ting-badge" title="宣告聽牌後手牌鎖定">${p.declaredFirst ? '地聽' : '已聽牌'}</span>` : ''}
+    ${p.guoShui ? `<span class="guo-badge" title="能胡沒胡：要打出一張不能胡的牌才可以再胡">過水中</span>` : ''}
     ${waits.length && !myTurn ? `<span class="waits">聽 ${waits.map((k) => tileEl(k)).join('')}</span>` : ''}
     <button class="auto-btn ${autoPlay ? 'on' : ''}" id="autoBtn" aria-pressed="${autoPlay}">${autoPlay ? '自動打牌中… 按這裡收回' : '🤖 自動打牌'}</button>
     <button class="emote-btn" id="emoteBtn">😊 表情</button>`;
@@ -265,14 +272,23 @@ function renderMe(turnSeat, pend) {
   const hand = $('#myHand');
   hand.classList.toggle('can', myTurn && !autoPlay);
   hand.classList.toggle('auto', autoPlay);
-  hand.innerHTML = tiles.map((t, i) => `<button class="tile ${i === drawnIdx ? 'drawn' : ''} ${i === selected ? 'sel' : ''}" data-i="${i}" aria-label="${E.tileName(t)}">${tileSVG(t, prefs.corner)}</button>`).join('');
+  hand.classList.toggle('ting-mode', myTurn && tingMode && !autoPlay);
+  hand.innerHTML = tiles.map((t, i) => {
+    let cls = '';
+    if (myTurn && !autoPlay) {
+      if (tingMode) cls = tingTiles.has(t) ? 'tingok' : 'dim';
+      else if (!okTiles.has(t)) cls = 'nogo';
+    }
+    return `<button class="tile ${i === drawnIdx ? 'drawn' : ''} ${i === selected ? 'sel' : ''} ${cls}" data-i="${i}" aria-label="${E.tileName(t)}">${tileSVG(t, prefs.corner)}</button>`;
+  }).join('');
   renderActions(myTurn, pend.includes(0) && !autoPlay);
 }
 
 function tenpaiWaits() {
   const p = st().hand.players[0];
+  if (p.declared && p.declaredWaits) return p.declaredWaits;
   if (p.hand.length % 3 !== 1) return [];
-  return E.waitsOf(E.countsOf(p.hand), 5 - p.melds.length, p.melds.length === 0);
+  return E.waitsOf(E.countsOf(p.hand), 5 - p.melds.length);
 }
 
 function renderActions(myTurn, iPending) {
@@ -282,14 +298,32 @@ function renderActions(myTurn, iPending) {
   if (iPending) {
     const legal = E.legalActions(s, 0);
     if (s.phase === 'discard') {
+      const me = s.hand.players[0];
       for (const a of legal) {
         if (a.type === 'tsumo') html += `<button class="act hu" data-a='${JSON.stringify(a)}'>自摸</button>`;
         if (a.type === 'akong') html += `<button class="act kong" data-a='${JSON.stringify(a)}'>暗槓 ${tileEl(a.tile)}</button>`;
         if (a.type === 'kkong') html += `<button class="act kong" data-a='${JSON.stringify(a)}'>加槓 ${tileEl(a.tile)}</button>`;
       }
-      html += selected >= 0
-        ? `<button class="act discard" id="discardBtn">打出</button>`
-        : `<span class="hint">點一張牌，再點一次就打出</span>`;
+      const tingTiles = [...new Set(legal.filter((a) => a.ting).map((a) => a.tile))];
+      const sel = selected >= 0 ? myDisplay().tiles[selected] : null;
+      if (me.declared) {
+        const d = legal.find((a) => a.type === 'discard');
+        if (d) html += `<button class="act discard" data-a='${JSON.stringify(d)}'>打出 ${tileEl(d.tile)}</button>`;
+        html += `<span class="hint">已宣告聽牌：手牌不能換</span>`;
+      } else if (tingMode) {
+        html += sel != null && tingTiles.includes(sel)
+          ? `<button class="act ting" id="tingGo">打出並聽牌</button>`
+          : `<span class="hint big">點一張亮起來的牌，打出就宣告聽牌</span>`;
+        html += `<button class="act pass" id="tingCancel">不聽了</button>`;
+      } else {
+        if (tingTiles.length) {
+          const one = tingTiles.length === 1 ? ` <small>打</small>${tileEl(tingTiles[0])}` : '';
+          html += `<button class="act ting" id="tingBtn" title="宣告聽牌：胡了多 1 台，手牌會鎖定">聽牌${one}</button>`;
+        }
+        html += selected >= 0
+          ? `<button class="act discard" id="discardBtn">打出</button>`
+          : `<span class="hint">點一張牌，再點一次就打出</span>`;
+      }
     } else {
       for (const a of legal) {
         if (a.type === 'hu') html += `<button class="act hu" data-a='${JSON.stringify(a)}'>胡 ${tileEl(a.tile)}</button>`;
@@ -305,6 +339,12 @@ function renderActions(myTurn, iPending) {
   box.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => humanAct(JSON.parse(b.dataset.a))));
   const db = $('#discardBtn');
   if (db) db.onclick = () => discardSelected();
+  const tb = $('#tingBtn');
+  if (tb) tb.onclick = () => startTing();
+  const tg = $('#tingGo');
+  if (tg) tg.onclick = () => discardSelected(true);
+  const tc = $('#tingCancel');
+  if (tc) tc.onclick = () => { tingMode = false; selected = -1; render(); };
   updateTimer();
 }
 
@@ -316,11 +356,32 @@ $('#myHand').addEventListener('click', (e) => {
   if (!(s.phase === 'discard' && s.hand.turn === 0) || autoPlay) return;
   A.initAudio();
   const i = Number(b.dataset.i);
+  const t = myDisplay().tiles[i];
+  if (tingMode) {
+    // 聽牌模式：點亮起來的牌就直接打出並宣告
+    if (tingTileSet().has(t)) { selected = i; discardSelected(true); }
+    else pop(0, '這張打了不會聽', 'small');
+    return;
+  }
   if (selected === i) { discardSelected(); return; }
   selected = i;
   A.sfx('select');
   render();
 });
+function tingTileSet() {
+  return new Set(E.legalActions(st(), 0).filter((a) => a.ting).map((a) => a.tile));
+}
+function startTing() {
+  A.initAudio();
+  const set = tingTileSet();
+  if (!set.size) return;
+  const sel = selected >= 0 ? myDisplay().tiles[selected] : null;
+  if (sel != null && set.has(sel)) { discardSelected(true); return; }
+  if (set.size === 1) { humanAct({ type: 'discard', seat: 0, tile: [...set][0], ting: true }); return; }
+  tingMode = true;
+  selected = -1;
+  render();
+}
 document.addEventListener('keydown', (e) => {
   if (!G || $('#game').hidden || !$('#modal').hidden) return;
   const s = st();
@@ -328,15 +389,15 @@ document.addEventListener('keydown', (e) => {
   const n = myDisplay().tiles.length;
   if (e.key === 'ArrowLeft') { selected = selected <= 0 ? n - 1 : selected - 1; render(); e.preventDefault(); }
   else if (e.key === 'ArrowRight') { selected = selected < 0 || selected >= n - 1 ? 0 : selected + 1; render(); e.preventDefault(); }
-  else if ((e.key === 'Enter' || e.key === ' ') && selected >= 0) { discardSelected(); e.preventDefault(); }
+  else if ((e.key === 'Enter' || e.key === ' ') && selected >= 0) { discardSelected(tingMode); e.preventDefault(); }
 });
 
-function discardSelected() {
+function discardSelected(ting = false) {
   const { tiles } = myDisplay();
   if (selected < 0 || selected >= tiles.length) return;
   const t = tiles[selected];
   selected = -1;
-  humanAct({ type: 'discard', seat: 0, tile: t });
+  humanAct(ting ? { type: 'discard', seat: 0, tile: t, ting: true } : { type: 'discard', seat: 0, tile: t });
 }
 
 function humanAct(a) {
@@ -344,7 +405,12 @@ function humanAct(a) {
   A.initAudio();
   try {
     E.applyAction(st(), { ...a, seat: 0 });
-  } catch (err) { console.warn(err); return; }
+  } catch (err) {
+    console.warn(err);
+    if (a.type === 'discard') { pop(0, st().hand.players[0].declared ? '聽牌後只能打摸進來的牌' : '這張現在不能打', 'small'); render(); }
+    return;
+  }
+  tingMode = false;
   if (a.type === 'pass' || a.type !== 'discard') selected = -1;
   afterChange();
 }
@@ -376,6 +442,21 @@ function schedule() {
   const key = s.phase + ':' + s.seq;
   if (humanPending && humanKey !== key) { humanKey = key; humanSince = Date.now(); startTimer(); }
   if (!humanPending) stopTimer();
+  // 宣告聽牌後：能補槓就自動補槓；不能胡也不能暗槓時，摸進來的牌自動打出
+  if (humanPending && s.phase === 'discard' && s.hand.players[0].declared) {
+    const legal = E.legalActions(s, 0);
+    const kk = legal.find((a) => a.type === 'kkong');
+    const canChoose = legal.some((a) => a.type === 'tsumo' || a.type === 'akong');
+    const auto = kk || (!canChoose && legal.find((a) => a.type === 'discard'));
+    if (auto) {
+      aiTimer = setTimeout(() => {
+        const cur = st();
+        if (cur.phase !== 'discard' || cur.hand.turn !== 0 || autoPlay) return;
+        humanAct(auto);
+      }, 800);
+      return;
+    }
+  }
   if (!ai.length) return;
   const delay = s.phase === 'discard' ? 650 + Math.random() * 450 : 300;
   aiTimer = setTimeout(() => {
@@ -472,12 +553,10 @@ function processEvents() {
       case 'discard':
         A.sfx('discard');
         if (A.settings.callTiles) A.voice(`t${e.tile}_${v}`);
-        if (e.seat === 0) {
-          const w = tenpaiWaits();
-          if (w.length && !wasTenpai) { pop(0, '聽'); A.voice('ting_f'); }
-          wasTenpai = w.length > 0;
-        }
         break;
+      case 'ting': pop(e.seat, e.diTing ? '地聽！' : '聽牌！', 'huge'); A.voice('ting_' + v); break;
+      case 'guoShui': if (e.seat === 0) pop(0, '過水', 'small'); break;
+      case 'flowerWait': pop(e.seat, '配牌花胡！輪到摸牌就胡', 'small'); break;
       case 'draw': if (e.seat === 0) A.sfx('draw'); break;
       case 'flower': if (!e.initial) { pop(e.seat, '補花', 'small'); A.voice('flower_' + v, 0.8); } break;
       case 'chi': pop(e.seat, '吃'); A.voice('chi_' + v); A.sfx('meld'); break;
@@ -566,7 +645,8 @@ function showResult() {
     html += `<h2>${r.selfDraw ? '自摸！' : '胡牌！'}</h2>`;
     for (const w of r.winners) {
       const who = `${esc(nameOf(w.seat))}（${SEAT_ZH[w.seat]}）`;
-      const how = w.special === 'baxian' ? '八仙過海' : w.special === 'qiqiangyi' ? `七搶一，由 ${esc(nameOf(r.loser))} 付` : r.selfDraw ? '自摸' : `胡 ${esc(nameOf(r.loser))} 打的 ${E.tileName(w.winTile)}`;
+      const pre = w.initial ? '配牌花胡・' : '';
+      const how = w.special === 'baxian' ? `${pre}八仙過海${w.handWin ? '（手牌也胡）' : ''}` : w.special === 'qiqiangyi' ? `${pre}七搶一，搶 ${esc(nameOf(r.loser))} 的花${w.handWin ? '（手牌也胡）' : ''}` : r.selfDraw ? '自摸' : `胡 ${esc(nameOf(r.loser))} 打的 ${E.tileName(w.winTile)}`;
       html += `<div class="res-win"><div class="res-who">🎉 ${who} ${how}</div>`;
       if (w.blocked.length) html += `<div class="res-who" style="font-size:20px">（${w.blocked.map((x) => esc(nameOf(x))).join('、')} 也能胡這張，被截胡）</div>`;
       html += `<div class="res-tiles">${handTilesHTML(w)}</div>`;
@@ -574,17 +654,18 @@ function showResult() {
       const dItems = w.perPayer.find((x) => x.dealerItems.length);
       if (dItems) html += dItems.dealerItems.map((it) => `<div><span>${it.name}${w.seat === s.result.prev.dealer ? '' : '（莊家付）'}</span><b>${it.tai} 台</b></div>`).join('');
       html += `</div>`;
+      const extras = w.perPayer.filter((x) => x.extraItems && x.extraItems.length);
+      if (extras.length) html += `<div class="tai-list">${extras.map((x) => x.extraItems.map((it) => `<div><span>${esc(it.name)}（${esc(nameOf(x.seat))}付）</span><b>${it.tai} 台</b></div>`).join('')).join('')}</div>`;
       const amts = [...new Set(w.perPayer.map((x) => x.tai))];
       if (amts.length === 1) {
         const t = amts[0];
         html += `<div class="tai-total">共 ${t} 台：底 ${s.rules.base} ＋ ${t} 台 × ${s.rules.perTai} ＝ ${(s.rules.base + t * s.rules.perTai).toLocaleString('zh-TW')}${w.perPayer.length > 1 ? '，三家各付' : ''}</div></div>`;
       } else {
-        const d = w.perPayer.find((x) => x.dealerItems.length);
-        const o = w.perPayer.find((x) => !x.dealerItems.length);
-        html += `<div class="tai-total">莊家付 ${d.tai} 台＝${d.amount.toLocaleString('zh-TW')}；另外兩家各付 ${o.tai} 台＝${o.amount.toLocaleString('zh-TW')}</div></div>`;
+        html += `<div class="tai-total">${w.perPayer.map((x) => `${esc(nameOf(x.seat))}付 ${x.tai} 台＝${x.amount.toLocaleString('zh-TW')}`).join('；')}</div></div>`;
       }
     }
   }
+  if (r.forcedPass) html += `<p class="adapt-note">莊家已經連莊 9 次，依規定換下一家當莊。</p>`;
   html += `<div class="pay-grid">${[0, 1, 2, 3].map((i) => `<div>${esc(nameOf(i))}<br><span class="${r.payments[i] > 0 ? 'plus' : r.payments[i] < 0 ? 'minus' : ''}">${r.payments[i] ? fmt(r.payments[i]) : '±0'}</span><br>💰${s.scores[i].toLocaleString('zh-TW')}</div>`).join('')}</div>`;
   const over = s.phase === 'gameEnd';
   const ad = G.lastAdapt;

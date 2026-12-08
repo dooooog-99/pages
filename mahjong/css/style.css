@@ -234,3 +234,16 @@ button { font-family: inherit; cursor: pointer; }
 @media (orientation: portrait) { .auto-btn { font-size: 22px; padding: 4px 14px; } .auto-btn.on { flex: 1 1 100%; } }
 @media (orientation: landscape) and (max-height: 500px) { .auto-btn { font-size: 18px; min-height: 36px; padding: 0 12px; border-width: 2px; box-shadow: 0 3px 0 #a3330f; } #levelBadge { padding: 0 6px; border-width: 1px; } }
 .seg[data-name="difficulty"] button { min-width: 3.4em; padding-left: 4px; padding-right: 4px; }
+/* 宣告聽牌、過水（神來也規則） */
+.act.ting { background: linear-gradient(#ff5fa2, #b0105a); box-shadow: 0 6px 0 #5e0630; font-size: clamp(34px, 4.4vw, 54px); min-width: 3.2em; }
+.act.ting small { font-size: .55em; }
+.hint.big { font-size: clamp(20px, 2.4vw, 28px); background: #fff3b0; color: #5a1d00; }
+#myHand .tile.nogo { filter: grayscale(.7) brightness(.75); }
+#myHand.ting-mode .tile.tingok { transform: translateY(-18%); box-shadow: 0 0 0 4px #ff5fa2, 0 8px 16px rgba(0,0,0,.5); }
+#myHand.ting-mode .tile.dim { filter: brightness(.45); }
+.ting-badge, .guo-badge, .ting-tag { font-weight: 900; border-radius: 10px; padding: 2px 10px; white-space: nowrap; }
+.ting-badge { font-size: clamp(18px, 2vw, 26px); background: #ff5fa2; color: #fff; border: 2px solid #fff; }
+.guo-badge { font-size: clamp(16px, 1.8vw, 22px); background: #555; color: #fff; border: 2px dashed #fff3b0; }
+.ting-tag { font-size: clamp(14px, 1.6vw, 20px); background: #ff5fa2; color: #fff; padding: 0 8px; }
+@media (orientation: landscape) and (max-height: 500px) { .act.ting { font-size: 26px; } .ting-badge { font-size: 15px; padding: 0 6px; } .guo-badge { font-size: 13px; padding: 0 6px; } .hint.big { font-size: 15px; } }
+@media (orientation: portrait) { .act.ting { font-size: 30px; } }
