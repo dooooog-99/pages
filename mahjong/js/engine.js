@@ -76,61 +76,130 @@ export function isWinningShape(counts, needSets) {
 }
 
 // ---------- 向聽數（AI 用；結構 needSets 組 + 1 對） ----------
+// 每一門（萬/筒/條 9 種、字牌 7 種）的拆法：用數字編碼（每種牌 0–4 張 → 5 進位）當 Map 的鍵，
+// 查表不用組字串、不用 slice，比原本的字串鍵快。內容和原本 suitOptions 遞迴計算完全一樣（用到才算、算過就記住）。
 const suitMemo = new Map();
-function suitOptions(arr, isHonorSuit) {
-  const key = (isHonorSuit ? 'h' : 's') + arr.join('');
-  const hit = suitMemo.get(key);
-  if (hit) return hit;
-  const out = new Map(); // "m,t,p" -> [m,t,p]
-  const a = arr.slice();
-  const n = a.length;
-  function rec(i, m, t, p) {
-    while (i < n && a[i] === 0) i++;
-    if (i >= n) { out.set(m + ',' + t + ',' + p, [m, t, p]); return; }
-    if (a[i] >= 3) { a[i] -= 3; rec(i, m + 1, t, p); a[i] += 3; }
-    if (!isHonorSuit && i + 2 < n && a[i + 1] && a[i + 2]) { a[i]--; a[i + 1]--; a[i + 2]--; rec(i, m + 1, t, p); a[i]++; a[i + 1]++; a[i + 2]++; }
-    if (a[i] >= 2) {
-      if (!p) { a[i] -= 2; rec(i, m, t, 1); a[i] += 2; }
-      a[i] -= 2; rec(i, m, t + 1, p); a[i] += 2;
+// 去掉被「完全比較好」的拆法（組、搭子、對子都不比較少，而且至少一項比較多）。輸入輸出都是壓成數字的拆法：組*1024 + 搭子*32 + 對子
+function prunePacked(list) {
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const x = list[i], xm = x >> 10, xt = (x >> 5) & 31, xp = x & 31;
+    let dominated = false;
+    for (let j = 0; j < list.length; j++) {
+      if (i === j) continue;
+      const y = list[j], ym = y >> 10, yt = (y >> 5) & 31, yp = y & 31;
+      if (ym >= xm && yt >= xt && yp >= xp && (ym > xm || yt > xt || yp > xp)) { dominated = true; break; }
     }
-    if (!isHonorSuit && i + 1 < n && a[i + 1]) { a[i]--; a[i + 1]--; rec(i, m, t + 1, p); a[i]++; a[i + 1]++; }
-    if (!isHonorSuit && i + 2 < n && a[i + 2]) { a[i]--; a[i + 2]--; rec(i, m, t + 1, p); a[i]++; a[i + 2]++; }
-    a[i]--; rec(i + 1, m, t, p); a[i]++;
+    if (!dominated) out.push(x);
   }
-  rec(0, 0, 0, 0);
+  return Int32Array.from(out);
+}
+const honorMemo = new Map();
+const suitSub = new Map();
+const ZERO_OPT = new Int32Array([0]);
+const honorSub = new Map();
+function suitOptions(counts, off, len, isHonorSuit) {
+  const memo = isHonorSuit ? honorMemo : suitMemo;
+  let key = 0;
+  for (let i = 0; i < len; i++) key = key * 5 + counts[off + i];
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  // 動態規劃：從第 i 種牌開始、剩下的牌是什麼 → 後面可以拆出哪些 (組, 搭子, 對子)。
+  // 每一步的選擇和原本的遞迴一模一樣，只是同一個狀態只算一次（原本會重複算幾十萬次）。
+  const arr = counts.slice(off, off + len);
+  const sub = isHonorSuit ? honorSub : suitSub;   // 跨呼叫共用：同一門的子狀態只算一次
+  const n = len;
+  function skip(a, i) { while (i < n && a[i] === 0) i++; return i; }
+  function from(i, a) {
+    i = skip(a, i);
+    if (i >= n) return ZERO_OPT;
+    let k = i * 1953125;   // 5^9，避免不同 i 的狀態撞號
+    for (let j = i; j < n; j++) k = k * 5 + a[j];
+    const hit = sub.get(k);
+    if (hit !== undefined) return hit;
+    const res = new Set();
+    const add = (dm, dt, dp, ni, na) => {
+      for (const v of from(ni, na)) {
+        if (dp && (v & 31)) continue;   // 對子（雀頭）只能有一個：和原本 `if (!p)` 一樣
+        res.add(v + dm * 1024 + dt * 32 + dp);
+      }
+    };
+    const dec = (idxs) => { const c = a.slice(); for (const j of idxs) c[j]--; return c; };
+    if (a[i] >= 3) add(1, 0, 0, i, dec([i, i, i]));                                   // 刻子
+    if (!isHonorSuit && i + 2 < n && a[i + 1] && a[i + 2]) add(1, 0, 0, i, dec([i, i + 1, i + 2]));   // 順子
+    if (a[i] >= 2) {
+      add(0, 0, 1, i, dec([i, i]));                                                  // 對子當雀頭
+      add(0, 1, 0, i, dec([i, i]));                                                  // 對子當搭子
+    }
+    if (!isHonorSuit && i + 1 < n && a[i + 1]) add(0, 1, 0, i, dec([i, i + 1]));      // 兩面／邊張搭子
+    if (!isHonorSuit && i + 2 < n && a[i + 2]) add(0, 1, 0, i, dec([i, i + 2]));      // 嵌張搭子
+    add(0, 0, 0, i + 1, dec([i]));                                                   // 丟掉這張，看下一種類
+    const out = Int32Array.from(res);
+    sub.set(k, out);
+    return out;
+  }
+  const list = from(0, arr);
   // 去除被支配的選項
-  const list = [...out.values()];
-  const pruned = list.filter((x) => !list.some((y) => y !== x && y[0] >= x[0] && y[1] >= x[1] && y[2] >= x[2] && (y[0] > x[0] || y[1] > x[1] || y[2] > x[2])));
-  if (suitMemo.size > 200000) suitMemo.clear();
-  suitMemo.set(key, pruned);
+  const pruned = prunePacked(list);
+  if (memo.size > 200000) memo.clear();
+  memo.set(key, pruned);
   return pruned;
 }
 
+
+// 每一門拆法壓成一個數字：m * 64 + t * 8 + p（m ≤ 5、t ≤ 8、p ≤ 1），合併四門時不用一直拆陣列、不用建閉包。
+const suitMemoP = new Map();
+const honorMemoP = new Map();
 export function shanten(counts, needSets) {
-  const groups = [
-    suitOptions(counts.slice(0, 9), false),
-    suitOptions(counts.slice(9, 18), false),
-    suitOptions(counts.slice(18, 27), false),
-    suitOptions(counts.slice(27, 34), true),
-  ];
-  let best = 99;
+  let best = 2 * needSets + 1;
   const N = needSets;
-  function rec(g, m, t, p) {
-    if (g === 4) {
-      const tt = Math.min(t, N - Math.min(m, N));
-      const mm = Math.min(m, N);
+  for (let pi = 0; pi < 4; pi++) {
+    const memo = pi === 3 ? honorMemoP : suitMemoP;
+    const off = pi * 9, len = pi === 3 ? 7 : 9;
+    let key = 0;
+    for (let i = 0; i < len; i++) key = key * 5 + counts[off + i];
+    let opts = memo.get(key);
+    if (opts === undefined) {
+      opts = suitOptions(counts, off, len, pi === 3);
+      if (memo.size > 200000) memo.clear();
+      memo.set(key, opts);
+    }
+    if (pi === 0) { g0 = opts; continue; }
+    if (pi === 1) {
+      n2 = 0;
+      for (let i = 0; i < g0.length; i++) for (let j = 0; j < opts.length; j++) {
+        const x = g0[i], y = opts[j];
+        if ((x & 31) && (y & 31)) continue;
+        comb2[n2++] = x + y;
+      }
+      continue;
+    }
+    if (pi === 2) {
+      n3 = 0;
+      for (let i = 0; i < n2; i++) for (let j = 0; j < opts.length; j++) {
+        const x = comb2[i], y = opts[j];
+        if ((x & 31) && (y & 31)) continue;
+        comb3[n3++] = x + y;
+      }
+      continue;
+    }
+    for (let i = 0; i < n3; i++) for (let j = 0; j < opts.length; j++) {
+      const x = comb3[i], y = opts[j];
+      if ((x & 31) && (y & 31)) continue;
+      const z = x + y;
+      const m = z >> 10, t = (z >> 5) & 31, p = z & 31;
+      const mm = m < N ? m : N;
+      let tt = t < N - mm ? t : N - mm;
       const s = 2 * N - 2 * mm - tt - p;
       if (s < best) best = s;
-      return;
-    }
-    for (const [om, ot, op] of groups[g]) {
-      if (p && op) continue;
-      rec(g + 1, m + om, t + ot, p | op);
     }
   }
-  rec(0, 0, 0, 0);
   return best; // -1 = 和牌
 }
+let g0 = new Int32Array(0);
+const comb2 = new Int32Array(4096);
+const comb3 = new Int32Array(65536);
+let n2 = 0, n3 = 0;
 
 // 聽哪些牌（結構上，不管剩幾張）
 export function waitsOf(counts, needSets) {
