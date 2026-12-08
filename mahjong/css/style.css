@@ -82,7 +82,7 @@ button { font-family: inherit; cursor: pointer; }
 #rivers { display: grid; gap: 6px; padding: 6px;
   grid-template-columns: calc(var(--rw) * 5 + 8px) calc(var(--rw) * 9 + 16px) calc(var(--rw) * 5 + 8px);
   grid-template-rows: calc(var(--rw) * 4.2) calc(var(--rw) * 6.9) calc(var(--rw) * 4.2);
-  grid-template-areas: ". top ." "left center right" ". bottom ."; }
+  grid-template-areas: "lvl top ." "left center right" ". bottom ."; }
 #rivers.wide { grid-template-columns: calc(var(--rw) * 5 + 8px) calc(var(--rw) * 12 + 22px) calc(var(--rw) * 5 + 8px);
   grid-template-rows: calc(var(--rw) * 2.85) calc(var(--rw) * 6.9) calc(var(--rw) * 2.85); }
 .river.dense { --w: calc(var(--rw) * .78); }
@@ -222,3 +222,15 @@ button { font-family: inherit; cursor: pointer; }
   .pay-grid div { padding: 4px; font-size: 17px; }
   .res-who { font-size: 20px; }
 }
+
+/* ---------- 電腦強度標籤、自動打牌 ---------- */
+.diff-note { margin: -2px 0 6px; font-size: clamp(18px, 2.2vw, 22px); font-weight: 700; color: #fff3b0; min-height: 1.4em; line-height: 1.35; }
+#levelBadge { grid-area: lvl; align-self: start; justify-self: start; font-size: clamp(12px, calc(var(--rw) * 0.5), 18px); font-weight: 800; line-height: 1.15; background: rgba(0,0,0,.45); border: 2px solid rgba(255,213,74,.7); border-radius: 10px; padding: 2px 8px; text-align: center; white-space: nowrap; }
+#levelBadge b { color: var(--gold); font-size: 1.25em; }
+.adapt-note { text-align: center; font-size: clamp(20px, 2.4vw, 26px); font-weight: 900; color: #fff3b0; margin: 6px 0 0; }
+.auto-btn { font-size: clamp(22px, 2.6vw, 34px); font-weight: 900; min-height: 52px; padding: 4px 20px; border-radius: 16px; border: 3px solid #fff; background: linear-gradient(#fff3b0, var(--gold) 55%, var(--gold2)); color: #5a1d00; box-shadow: 0 4px 0 #a3330f; max-width: 100%; }
+.auto-btn.on { background: linear-gradient(#ff8a5c, #e0451e); color: #fff; box-shadow: 0 4px 0 #7a1a05; animation: pulse 1.4s infinite; }
+#myHand.auto .tile { filter: brightness(.82); }
+@media (orientation: portrait) { .auto-btn { font-size: 22px; padding: 4px 14px; } .auto-btn.on { flex: 1 1 100%; } }
+@media (orientation: landscape) and (max-height: 500px) { .auto-btn { font-size: 18px; min-height: 36px; padding: 0 12px; border-width: 2px; box-shadow: 0 3px 0 #a3330f; } #levelBadge { padding: 0 6px; border-width: 1px; } }
+.seg[data-name="difficulty"] button { min-width: 3.4em; padding-left: 4px; padding-right: 4px; }

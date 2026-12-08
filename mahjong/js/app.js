@@ -1,5 +1,7 @@
 import * as E from './engine.js';
 import { decide, maybeEmote } from './ai.js';
+import { recordHand, evaluate, START_STRENGTH } from './adaptive.js';
+import { timeoutAction } from './timeout.js';
 import { tileSVG } from './tiles.js';
 import * as A from './audio.js';
 import { TAI_TABLE, RULE_NOTES } from './taitable.js';
@@ -7,18 +9,27 @@ import { TAI_TABLE, RULE_NOTES } from './taitable.js';
 const $ = (s) => document.querySelector(s);
 const POS = ['bottom', 'right', 'top', 'left'];
 const VOICE = ['f', 'm', 'f', 'm'];
-const LV_ZH = { easy: '簡單', normal: '普通', hard: '困難' };
+const LV_ZH = { easy: '簡單', normal: '普通', hard: '困難', auto: '自動' };
 const SEAT_ZH = ['你', '下家', '對家', '上家'];
 const AI_NAMES = ['阿福', '美玉', '金水'];
 const EMOTES = ['👍', '😂', '😭', '😤', '加油', '快點啦'];
 const SAVE_KEY = 'mj16.save.v1';
 const PREF_KEY = 'mj16.prefs.v1';
 
-let prefs = { nick: '', rounds: 1, timeLimit: 0, ai1: 'normal', ai2: 'normal', ai3: 'normal', muted: false, callTiles: true, corner: true, hintDismissed: false };
-try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch {}
+let prefs = { nick: '', rounds: 1, timeLimit: 0, difficulty: 'normal', muted: false, callTiles: true, corner: true, hintDismissed: false };
+try {
+  const old = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
+  // 舊版三個電腦各自的難度 → 若三個一樣就沿用，否則普通
+  if (!old.difficulty && old.ai1) old.difficulty = old.ai1 === old.ai2 && old.ai2 === old.ai3 ? old.ai1 : 'normal';
+  delete old.ai1; delete old.ai2; delete old.ai3;
+  Object.assign(prefs, old);
+} catch {}
+if (!LV_ZH[prefs.difficulty]) prefs.difficulty = 'normal';
 const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch {} };
 
-let G = null;           // { state, levels }
+let G = null;           // { state, difficulty, strength, perf, ... }
+let autoPlay = false;   // 「自動打牌」：不存檔，重開一定是關的
+let handUsedAuto = false; // 這一局有開過自動打牌（不計入自動難度的評估）
 let lastSeq = 0;
 let selected = -1;      // 手牌選取（顯示順序索引）
 let aiTimer = null;
@@ -48,6 +59,8 @@ function fmt(n) { return (n > 0 ? '+' : '') + n.toLocaleString('zh-TW'); }
 // ---------- 設定畫面 ----------
 function initSetup() {
   $('#nick').value = prefs.nick;
+  const NOTES = { easy: '電腦很少吃碰，出牌比較隨便，適合剛學。', normal: '電腦會算牌效率，吃碰有分寸。', hard: '電腦會記牌、看到有人快聽會防守。', auto: '從 5（普通）開始。每打完一局，看你最近幾局的表現：打得好電腦強一級，打得差就弱一級。' };
+  const diffNote = () => { $('#diffNote').textContent = NOTES[prefs.difficulty] || ''; };
   document.querySelectorAll('.seg').forEach((seg) => {
     const name = seg.dataset.name;
     const sync = () => seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', String(prefs[name]) === b.dataset.v));
@@ -55,10 +68,11 @@ function initSetup() {
       const b = e.target.closest('button');
       if (!b) return;
       prefs[name] = name === 'rounds' || name === 'timeLimit' ? Number(b.dataset.v) : b.dataset.v;
-      sync(); savePrefs();
+      sync(); savePrefs(); diffNote();
     });
     sync();
   });
+  diffNote();
   $('#startBtn').onclick = () => {
     prefs.nick = ($('#nick').value || '').trim().slice(0, 8);
     if (!prefs.nick) { $('#nick').focus(); $('#nick').placeholder = '請先輸入暱稱'; $('#nick').style.borderColor = '#ff3b30'; return; }
@@ -77,11 +91,26 @@ function initSetup() {
 function newGame() {
   const names = [prefs.nick, ...AI_NAMES];
   const state = E.createGame({ rounds: prefs.rounds, timeLimit: prefs.timeLimit, names });
-  G = { state, levels: [null, prefs.ai1, prefs.ai2, prefs.ai3] };
+  G = { state, difficulty: prefs.difficulty, strength: START_STRENGTH, perf: [], adaptedHand: 0, lastAdapt: null };
   enterGame();
 }
 
+// 電腦目前的強度：固定難度回傳名稱，自動難度回傳 1–10
+function aiLevel() { return G.difficulty === 'auto' ? G.strength : G.difficulty; }
+function migrate(g) {
+  if (!g.difficulty) {
+    const l = g.levels || [];
+    g.difficulty = l[1] && l[1] === l[2] && l[2] === l[3] ? l[1] : 'normal';
+  }
+  if (!g.strength) g.strength = START_STRENGTH;
+  if (!Array.isArray(g.perf)) g.perf = [];
+  delete g.levels;
+  return g;
+}
+
 function enterGame() {
+  migrate(G);
+  autoPlay = false; handUsedAuto = false;
   $('#setup').hidden = true;
   $('#game').hidden = false;
   lastSeq = st().seq; // 開局補花不重播
@@ -140,6 +169,8 @@ function render() {
   const h = s.hand;
   const dealerNo = (s.dealerPasses % 4) + 1;
   $('#roundInfo').innerHTML = `${E.WIND_ZH[s.roundWind]}風圈 第${dealerNo}局` + (s.dealerStreak ? `・連${s.dealerStreak}` : '') + `<span class="extra">・底${s.rules.base} 台${s.rules.perTai}</span>`;
+  $('#levelBadge').innerHTML = G.difficulty === 'auto' ? `電腦強度<br><b>${G.strength}/10</b>` : `電腦<br><b>${LV_ZH[G.difficulty]}</b>`;
+  $('#levelBadge').title = G.difficulty === 'auto' ? '自動難度：依你最近的表現調整' : '電腦難度';
   $('#wallInfo').innerHTML = `剩 <b>${Math.max(0, E.wallRemaining(s))}</b> 張`;
   $('#muteBtn').textContent = A.settings.muted ? '🔇' : '🔊';
   const pend = s.phase === 'discard' || s.phase === 'claim' || s.phase === 'robkong' ? E.pendingSeats(s) : [];
@@ -174,7 +205,7 @@ function renderOpp(seat, turnSeat) {
   const backs = Math.min(p.hand.length, 17);
   el.classList.toggle('turn', turnSeat === seat);
   el.innerHTML = `
-    <div class="pinfo">${windBadge(seat)}<span class="pname">${esc(nameOf(seat))}</span><span class="level">${LV_ZH[G.levels[seat]]}</span></div>
+    <div class="pinfo">${windBadge(seat)}<span class="pname">${esc(nameOf(seat))}</span></div>
     <div class="pinfo"><span class="chips">💰${s.scores[seat].toLocaleString('zh-TW')}</span><span class="hcount">手牌 ${p.hand.length} 張</span></div>
     ${p.melds.length ? `<div class="melds">${meldsHTML(p, ow, reveal)}</div>` : ''}
     ${p.flowers.length ? `<div class="flowers">${flowersHTML(p, 'calc(var(--ow) * .8)')}</div>` : ''}
@@ -227,12 +258,15 @@ function renderMe(turnSeat, pend) {
     ${p.flowers.length ? `<span class="flowers">${flowersHTML(p, 'calc(var(--mw) * .8)')}</span>` : ''}
     ${p.melds.length ? `<span class="melds">${meldsHTML(p, 'var(--mw)', true)}</span>` : ''}
     ${waits.length && !myTurn ? `<span class="waits">聽 ${waits.map((k) => tileEl(k)).join('')}</span>` : ''}
+    <button class="auto-btn ${autoPlay ? 'on' : ''}" id="autoBtn" aria-pressed="${autoPlay}">${autoPlay ? '自動打牌中… 按這裡收回' : '🤖 自動打牌'}</button>
     <button class="emote-btn" id="emoteBtn">😊 表情</button>`;
   $('#emoteBtn').onclick = toggleEmotes;
+  $('#autoBtn').onclick = () => setAutoPlay(!autoPlay);
   const hand = $('#myHand');
-  hand.classList.toggle('can', myTurn);
+  hand.classList.toggle('can', myTurn && !autoPlay);
+  hand.classList.toggle('auto', autoPlay);
   hand.innerHTML = tiles.map((t, i) => `<button class="tile ${i === drawnIdx ? 'drawn' : ''} ${i === selected ? 'sel' : ''}" data-i="${i}" aria-label="${E.tileName(t)}">${tileSVG(t, prefs.corner)}</button>`).join('');
-  renderActions(myTurn, pend.includes(0));
+  renderActions(myTurn, pend.includes(0) && !autoPlay);
 }
 
 function tenpaiWaits() {
@@ -279,7 +313,7 @@ $('#myHand').addEventListener('click', (e) => {
   const b = e.target.closest('.tile');
   if (!b || !G) return;
   const s = st();
-  if (!(s.phase === 'discard' && s.hand.turn === 0)) return;
+  if (!(s.phase === 'discard' && s.hand.turn === 0) || autoPlay) return;
   A.initAudio();
   const i = Number(b.dataset.i);
   if (selected === i) { discardSelected(); return; }
@@ -290,7 +324,7 @@ $('#myHand').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (!G || $('#game').hidden || !$('#modal').hidden) return;
   const s = st();
-  if (!(s.phase === 'discard' && s.hand.turn === 0)) return;
+  if (!(s.phase === 'discard' && s.hand.turn === 0) || autoPlay) return;
   const n = myDisplay().tiles.length;
   if (e.key === 'ArrowLeft') { selected = selected <= 0 ? n - 1 : selected - 1; render(); e.preventDefault(); }
   else if (e.key === 'ArrowRight') { selected = selected < 0 || selected >= n - 1 ? 0 : selected + 1; render(); e.preventDefault(); }
@@ -329,6 +363,7 @@ function schedule() {
   if (s.phase === 'handEnd' || s.phase === 'gameEnd') {
     if (resultShownFor !== s.handNo) {
       resultShownFor = s.handNo;
+      adaptAfterHand();
       clearTimeout(resultTimer);
       resultTimer = setTimeout(showResult, 1700);
     }
@@ -336,8 +371,8 @@ function schedule() {
     return;
   }
   const pend = E.pendingSeats(s);
-  const ai = pend.filter((x) => x !== 0);
-  const humanPending = pend.includes(0);
+  const ai = pend.filter((x) => x !== 0 || autoPlay);
+  const humanPending = pend.includes(0) && !autoPlay;
   const key = s.phase + ':' + s.seq;
   if (humanPending && humanKey !== key) { humanKey = key; humanSince = Date.now(); startTimer(); }
   if (!humanPending) stopTimer();
@@ -347,9 +382,10 @@ function schedule() {
     for (const seat of ai) {
       const cur = st();
       if (!E.pendingSeats(cur).includes(seat)) continue;
+      if (seat === 0 && !autoPlay) continue;   // 已經收回控制權
       const view = E.getView(cur, seat);
       const legal = E.legalActions(cur, seat);
-      const a = decide(view, legal, G.levels[seat], aiRng);
+      const a = decide(view, legal, seat === 0 ? 'normal' : aiLevel(), aiRng);
       try { E.applyAction(cur, { ...a, seat }); } catch (err) { console.error(err); E.applyAction(cur, legal.find((x) => x.type === 'pass') || legal.find((x) => x.type === 'discard')); }
       if (cur.phase !== 'claim' && cur.phase !== 'robkong') break;
     }
@@ -381,19 +417,47 @@ function updateTimer() {
   el.classList.toggle('urgent', left <= 5);
   if (left <= 0) autoAct();
 }
+// 出牌限時到了：輪到自己出牌就從手牌隨機打一張；吃碰槓胡詢問一律「過」。不會自動胡牌，也不會自動開啟自動打牌。
 function autoAct() {
   const s = st();
+  if (autoPlay) return;
   const legal = E.legalActions(s, 0);
   if (!legal.length) return;
-  let a = legal.find((x) => x.type === 'tsumo' || x.type === 'hu');
-  if (!a && s.phase === 'discard') {
-    const p = s.hand.players[0];
-    const t = p.drawn != null ? p.drawn : p.hand[p.hand.length - 1];
-    a = { type: 'discard', seat: 0, tile: t };
-  }
-  if (!a) a = { type: 'pass', seat: 0 };
+  const a = timeoutAction(legal, s.hand.players[0].hand);
+  if (!a) return;
   selected = -1;
-  humanAct(a);
+  humanAct({ ...a, seat: 0 });
+}
+
+// ---------- 自動難度 ----------
+function adaptAfterHand() {
+  const s = st();
+  const r = s.result;
+  if (!r || G.adaptedHand === s.handNo) return;
+  G.adaptedHand = s.handNo;
+  G.lastAdapt = null;
+  if (G.difficulty !== 'auto') { save(); return; }
+  if (handUsedAuto) { G.lastAdapt = { skipped: true, from: G.strength, to: G.strength, change: 0 }; save(); return; }
+  recordHand(G.perf, {
+    win: r.type === 'win' && r.winners.some((w) => w.seat === 0),
+    dealIn: r.type === 'win' && r.loser === 0 && !r.winners[0].special,
+    delta: r.payments[0],
+  }, G.strength);
+  const ev = evaluate(G.perf, G.strength, s.rules);
+  G.lastAdapt = { from: G.strength, to: ev.strength, change: ev.change, reason: ev.reason };
+  G.strength = ev.strength;   // 下一局才會用到新強度
+  save();
+}
+
+// ---------- 自動打牌 ----------
+function setAutoPlay(on) {
+  if (!G || autoPlay === on) return;
+  A.initAudio();
+  autoPlay = on;
+  if (on) { handUsedAuto = true; selected = -1; stopTimer(); }
+  else humanKey = '';                      // 收回後重新計時
+  render();
+  schedule();
 }
 
 // ---------- 事件：聲音與動畫 ----------
@@ -523,6 +587,12 @@ function showResult() {
   }
   html += `<div class="pay-grid">${[0, 1, 2, 3].map((i) => `<div>${esc(nameOf(i))}<br><span class="${r.payments[i] > 0 ? 'plus' : r.payments[i] < 0 ? 'minus' : ''}">${r.payments[i] ? fmt(r.payments[i]) : '±0'}</span><br>💰${s.scores[i].toLocaleString('zh-TW')}</div>`).join('')}</div>`;
   const over = s.phase === 'gameEnd';
+  const ad = G.lastAdapt;
+  if (G.difficulty === 'auto' && ad) {
+    if (ad.skipped) html += `<p class="adapt-note">這一局有用自動打牌，不列入電腦強度的調整（目前 ${G.strength}/10）。</p>`;
+    else if (ad.change) html += `<p class="adapt-note">電腦強度 ${ad.from} → ${ad.to}（${ad.reason}）</p>`;
+    else html += `<p class="adapt-note">電腦強度維持 ${ad.to}/10</p>`;
+  }
   html += `<div class="modal-btns"><button class="btn gold big" id="nextBtn">${over ? '看總成績' : '下一局'}</button></div>`;
   openModal(html);
   let auto = s.config.timeLimit ? 15 : 0;
@@ -539,6 +609,7 @@ function showResult() {
     E.applyAction(st(), { type: 'next', seat: 0 });
     lastSeq = st().seq;
     selected = -1;
+    handUsedAuto = autoPlay;
     save(); render(); schedule();
   };
 }
@@ -555,6 +626,7 @@ function showStandings() {
 function goHome() {
   closeModal();
   clearTimeout(aiTimer); clearTimeout(resultTimer); stopTimer();
+  autoPlay = false;
   $('#game').hidden = true; $('#setup').hidden = false;
   const saved = loadSave();
   $('#resumeBtn').hidden = !(saved && saved.state.phase !== 'gameEnd');
@@ -605,7 +677,7 @@ function fastForward(n, stopBeforeEnd = true) {
     if (!pend.length) break;
     const seat = pend[0];
     const legal = E.legalActions(cur, seat);
-    let a = decide(E.getView(cur, seat), legal, seat === 0 ? 'normal' : G.levels[seat], aiRng);
+    let a = decide(E.getView(cur, seat), legal, seat === 0 ? 'normal' : aiLevel(), aiRng);
     if (stopBeforeEnd && (a.type === 'hu' || a.type === 'tsumo')) a = legal.find((x) => x.type === 'pass') || legal.find((x) => x.type === 'discard');
     if (stopBeforeEnd && E.wallRemaining(cur) <= 1 && cur.phase === 'discard') break;
     E.applyAction(cur, { ...a, seat });

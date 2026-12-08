@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b5d34">
 <title>歡樂十六張｜台灣麻將</title>
-<link rel="stylesheet" href="css/style.css?v=1">
+<link rel="stylesheet" href="css/style.css?v=2">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 80'%3E%3Crect x='2' y='2' width='56' height='76' rx='8' fill='%23fffdf4' stroke='%23e8c14a' stroke-width='4'/%3E%3Ctext x='30' y='54' font-size='44' text-anchor='middle' fill='%23c8102e' font-weight='900'%3E中%3C/text%3E%3C/svg%3E">
 </head>
 <body>
@@ -18,12 +18,9 @@
         <div class="seg" data-name="rounds"><button data-v="1">一圈</button><button data-v="2">兩圈</button><button data-v="4">一將（四圈）</button></div></div>
       <div class="row"><span class="lbl">出牌限時</span>
         <div class="seg" data-name="timeLimit"><button data-v="0">不限</button><button data-v="15">15 秒</button><button data-v="30">30 秒</button></div></div>
-      <div class="row"><span class="lbl">下家（右）</span>
-        <div class="seg" data-name="ai1"><button data-v="easy">簡單</button><button data-v="normal">普通</button><button data-v="hard">困難</button></div></div>
-      <div class="row"><span class="lbl">對家（上）</span>
-        <div class="seg" data-name="ai2"><button data-v="easy">簡單</button><button data-v="normal">普通</button><button data-v="hard">困難</button></div></div>
-      <div class="row"><span class="lbl">上家（左）</span>
-        <div class="seg" data-name="ai3"><button data-v="easy">簡單</button><button data-v="normal">普通</button><button data-v="hard">困難</button></div></div>
+      <div class="row"><span class="lbl">電腦強度</span>
+        <div class="seg" data-name="difficulty"><button data-v="easy">簡單</button><button data-v="normal">普通</button><button data-v="hard">困難</button><button data-v="auto">自動</button></div></div>
+      <p class="diff-note" id="diffNote"></p>
       <div class="setup-btns">
         <button id="startBtn" class="btn gold big">開始打牌</button>
         <button id="resumeBtn" class="btn green big" hidden>繼續上一場</button>
@@ -55,6 +52,7 @@
         <div id="center"></div>
         <div class="river" id="river1" data-pos="right"></div>
         <div class="river" id="river0" data-pos="bottom"></div>
+        <div id="levelBadge" aria-label="電腦強度"></div>
       </div>
     </div>
     <div id="pops"></div>
@@ -68,6 +66,6 @@
 </div>
 
 <div id="modal" hidden><div class="modal-box"><div id="modalBody"></div></div></div>
-<script type="module" src="js/app.js?v=1"></script>
+<script type="module" src="js/app.js?v=2"></script>
 </body>
 </html>

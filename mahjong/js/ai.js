@@ -127,8 +127,22 @@ export function chooseDiscard(view, level, rng) {
   return best.k;
 }
 
-// 回傳要執行的動作（discard 階段或 claim 階段）
+// ---------- 強度 1–10（自動難度用）----------
+// 每一次決策依強度混合三種策略：[簡單, 普通, 困難] 的機率。5＝純普通。
+export const STRENGTH_MIX = {
+  1: [1, 0, 0], 2: [0.8, 0.2, 0], 3: [0.5, 0.5, 0], 4: [0.2, 0.8, 0], 5: [0, 1, 0],
+  6: [0, 0.7, 0.3], 7: [0, 0.4, 0.6], 8: [0, 0.2, 0.8], 9: [0, 0.1, 0.9], 10: [0, 0, 1],
+};
+export function policyForStrength(strength, rng) {
+  const s = Math.max(1, Math.min(10, Math.round(strength)));
+  const mix = STRENGTH_MIX[s];
+  const r = rand(rng);
+  return r < mix[0] ? 'easy' : r < mix[0] + mix[1] ? 'normal' : 'hard';
+}
+
+// 回傳要執行的動作（discard 階段或 claim 階段）。level：'easy' | 'normal' | 'hard' | 1–10 的數字
 export function decide(view, legal, level = 'normal', rng) {
+  if (typeof level === 'number') level = policyForStrength(level, rng);
   const me = view.players[view.seat];
   const ns = needSets(view);
   const byType = (t) => legal.filter((a) => a.type === t);
