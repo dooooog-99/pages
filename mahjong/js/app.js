@@ -1,10 +1,12 @@
-import * as E from './engine.js?v=4';
-import { decide, maybeEmote } from './ai.js?v=4';
-import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=4';
-import { timeoutAction } from './timeout.js?v=4';
-import { tileSVG } from './tiles.js?v=4';
-import * as A from './audio.js?v=4';
-import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=4';
+import * as E from './engine.js?v=5';
+import { decide, maybeEmote } from './ai.js?v=5';
+import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=5';
+import { timeoutAction } from './timeout.js?v=5';
+import { tileSVG } from './tiles.js?v=5';
+import * as A from './audio.js?v=5';
+import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=5';
+import { serverUrl } from './config.js?v=5';
+import { viewToLocal, legalToLocal } from './online-view.js?v=5';
 
 const $ = (s) => document.querySelector(s);
 const POS = ['bottom', 'right', 'top', 'left'];
@@ -41,6 +43,12 @@ let humanKey = '';
 let timerIv = null;
 let resultShownFor = 0;
 let slowNagged = '';
+let ON = null;          // 線上模式：{ ws, room, legal, mySeat, key, ... }；單機時是 null
+const TOKEN_KEY = 'mj16.online.token';
+const wallLeft = (s) => (s.online ? s.remaining : E.wallRemaining(s));
+const legal0 = () => (ON ? ON.legal || [] : E.legalActions(st(), 0));
+const gSeat = (local) => (ON ? (local + ON.mySeat) % 4 : local);   // 畫面座位 → 伺服器座位
+const lSeat = (g) => (ON ? (g - ON.mySeat + 4) % 4 : g);           // 伺服器座位 → 畫面座位
 const aiRngState = { s: (Math.random() * 2 ** 31) >>> 0 };
 const aiRng = () => E.rngNext(aiRngState);
 
@@ -128,7 +136,7 @@ function enterGame() {
   schedule();
 }
 
-function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(G)); } catch {} }
+function save() { if (ON) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(G)); } catch {} }
 function loadSave() { try { const g = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); return g && g.state && g.state.v === 1 ? g : null; } catch { return null; } }
 
 // ---------- 版面尺寸 ----------
@@ -175,7 +183,7 @@ function render() {
   $('#roundInfo').innerHTML = `${E.WIND_ZH[s.roundWind]}風圈 第${dealerNo}局` + (s.dealerStreak ? `・連${s.dealerStreak}` : '') + `<span class="extra">・底${s.rules.base} 台${s.rules.perTai}</span>`;
   $('#levelBadge').innerHTML = G.difficulty === 'auto' ? `電腦強度<br><b>${G.strength}/10</b>` : `電腦<br><b>${LV_ZH[G.difficulty]}</b>`;
   $('#levelBadge').title = G.difficulty === 'auto' ? '自動難度：依你最近的表現調整' : '電腦難度';
-  $('#wallInfo').innerHTML = `剩 <b>${Math.max(0, E.wallRemaining(s))}</b> 張`;
+  $('#wallInfo').innerHTML = `剩 <b>${Math.max(0, wallLeft(s))}</b> 張`;
   $('#muteBtn').textContent = A.settings.muted ? '🔇' : '🔊';
   const pend = s.phase === 'discard' || s.phase === 'claim' || s.phase === 'robkong' ? E.pendingSeats(s) : [];
   const turnSeat = s.phase === 'discard' ? h.turn : -1;
@@ -200,6 +208,17 @@ function meldsHTML(p, w, reveal) {
 }
 function flowersHTML(p, w) { return p.flowers.map((f) => tileEl(f, '', w)).join(''); }
 
+// 線上：每個位子是真人還是電腦
+function seatTag(local) {
+  if (!ON || !ON.room) return '';
+  const g = gSeat(local);
+  const x = ON.room.seats[g];
+  const crown = x.host ? '👑' : '';
+  if (!x.human) return `<span class="who bot">電腦</span>`;
+  if (!x.connected) return `<span class="who away">${crown}斷線・電腦代打</span>`;
+  if (x.autoPlay) return `<span class="who auto">${crown}真人・自動</span>`;
+  return `<span class="who human">${crown}真人</span>`;
+}
 function renderOpp(seat, turnSeat) {
   const s = st();
   const p = s.hand.players[seat];
@@ -209,7 +228,7 @@ function renderOpp(seat, turnSeat) {
   const backs = Math.min(p.hand.length, 17);
   el.classList.toggle('turn', turnSeat === seat);
   el.innerHTML = `
-    <div class="pinfo">${windBadge(seat)}<span class="pname">${esc(nameOf(seat))}</span>${p.declared ? `<span class="ting-tag">${p.declaredFirst ? '地聽' : '聽'}</span>` : ''}</div>
+    <div class="pinfo">${windBadge(seat)}<span class="pname">${esc(nameOf(seat))}</span>${seatTag(seat)}${p.declared ? `<span class="ting-tag">${p.declaredFirst ? '地聽' : '聽'}</span>` : ''}</div>
     <div class="pinfo"><span class="chips">💰${s.scores[seat].toLocaleString('zh-TW')}</span><span class="hcount">手牌 ${p.hand.length} 張</span></div>
     ${p.melds.length ? `<div class="melds">${meldsHTML(p, ow, reveal)}</div>` : ''}
     ${p.flowers.length ? `<div class="flowers">${flowersHTML(p, 'calc(var(--ow) * .8)')}</div>` : ''}
@@ -235,7 +254,7 @@ function renderCenter(turnSeat) {
   if (turnSeat === 0) turn = '輪到你了';
   else if (turnSeat > 0) turn = `輪到 ${esc(nameOf(turnSeat))}`;
   else if (s.phase === 'claim' || s.phase === 'robkong') turn = '等待吃碰…';
-  $('#center').innerHTML = `<div class="c-round">${E.WIND_ZH[s.roundWind]}風圈</div><div class="c-left">剩 ${Math.max(0, E.wallRemaining(s))} 張</div>${last}<div class="c-turn">${turn}</div>`;
+  $('#center').innerHTML = `<div class="c-round">${E.WIND_ZH[s.roundWind]}風圈</div><div class="c-left">剩 ${Math.max(0, wallLeft(s))} 張</div>${last}<div class="c-turn">${turn}</div>`;
 }
 
 function myDisplay() {
@@ -257,12 +276,12 @@ function renderMe(turnSeat, pend) {
   const { tiles, drawnIdx } = myDisplay();
   if (selected >= tiles.length) selected = -1;
   const waits = tenpaiWaits();
-  const legalNow = myTurn ? E.legalActions(s, 0) : [];
+  const legalNow = myTurn ? legal0() : [];
   const okTiles = new Set(legalNow.filter((a) => a.type === 'discard' && !a.ting).map((a) => a.tile));
   const tingTiles = new Set(legalNow.filter((a) => a.ting).map((a) => a.tile));
   if (!tingTiles.size) tingMode = false;
   $('#myBar').classList.toggle('turn', myTurn);
-  $('#myBar').innerHTML = `${windBadge(0)}<span class="pname">${esc(nameOf(0))}</span><span class="chips">💰${s.scores[0].toLocaleString('zh-TW')}</span>
+  $('#myBar').innerHTML = `${windBadge(0)}<span class="pname">${esc(nameOf(0))}</span>${ON && ON.room.hostSeat === ON.mySeat ? '<span class="who host">👑主人</span>' : ''}<span class="chips">💰${s.scores[0].toLocaleString('zh-TW')}</span>
     ${p.flowers.length ? `<span class="flowers">${flowersHTML(p, 'calc(var(--mw) * .8)')}</span>` : ''}
     ${p.melds.length ? `<span class="melds">${meldsHTML(p, 'var(--mw)', true)}</span>` : ''}
     ${p.declared ? `<span class="ting-badge" title="宣告聽牌後手牌鎖定">${p.declaredFirst ? '地聽' : '已聽牌'}</span>` : ''}
@@ -299,7 +318,7 @@ function renderActions(myTurn, iPending) {
   const box = $('#actions');
   let html = '';
   if (iPending) {
-    const legal = E.legalActions(s, 0);
+    const legal = legal0();
     if (s.phase === 'discard') {
       const me = s.hand.players[0];
       for (const a of legal) {
@@ -336,7 +355,8 @@ function renderActions(myTurn, iPending) {
       }
       html += `<button class="act pass" data-a='${JSON.stringify({ type: 'pass', seat: 0 })}'>過</button>`;
     }
-    if (s.config.timeLimit) html = `<span class="timer" id="timer">${s.config.timeLimit}</span>` + html;
+    if (s.config.timeLimit && (!ON || ON.deadlineAt)) html = `<span class="timer" id="timer">${s.config.timeLimit}</span>` + html;
+    if (ON && !legal0().length) html = '';
   }
   box.innerHTML = html;
   box.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => humanAct(JSON.parse(b.dataset.a))));
@@ -372,7 +392,7 @@ $('#myHand').addEventListener('click', (e) => {
   render();
 });
 function tingTileSet() {
-  return new Set(E.legalActions(st(), 0).filter((a) => a.ting).map((a) => a.tile));
+  return new Set(legal0().filter((a) => a.ting).map((a) => a.tile));
 }
 function startTing() {
   A.initAudio();
@@ -406,6 +426,14 @@ function discardSelected(ting = false) {
 function humanAct(a) {
   if (!G) return;
   A.initAudio();
+  if (ON) {
+    onlineSend({ type: 'act', action: { ...a, seat: undefined } });
+    ON.legal = [];            // 等伺服器回覆前不要重複按
+    tingMode = false;
+    selected = -1;
+    render();
+    return;
+  }
   try {
     E.applyAction(st(), { ...a, seat: 0 });
   } catch (err) {
@@ -429,6 +457,7 @@ function afterChange() {
 function schedule() {
   clearTimeout(aiTimer);
   const s = st();
+  if (ON) return onlineSchedule();
   if (s.phase === 'handEnd' || s.phase === 'gameEnd') {
     if (resultShownFor !== s.handNo) {
       resultShownFor = s.handNo;
@@ -482,7 +511,7 @@ function startTimer() {
   timerIv = setInterval(() => {
     updateTimer();
     const s = st();
-    if (!s.config.timeLimit && Date.now() - humanSince > 25000 && slowNagged !== humanKey) {
+    if (!ON && !s.config.timeLimit && Date.now() - humanSince > 25000 && slowNagged !== humanKey) {
       slowNagged = humanKey;
       const seat = 1 + Math.floor(Math.random() * 3);
       const em = maybeEmote('slow', true, aiRng);
@@ -495,6 +524,13 @@ function updateTimer() {
   const el = $('#timer');
   const s = G && st();
   if (!el || !s || !s.config.timeLimit) return;
+  if (ON) {
+    if (!ON.deadlineAt) return;
+    const left = Math.max(0, Math.ceil((ON.deadlineAt - Date.now()) / 1000));
+    if (el.textContent !== String(left)) { el.textContent = left; if (left <= 5 && left > 0) A.sfx('tick'); }
+    el.classList.toggle('urgent', left <= 5);
+    return;   // 時間到了由伺服器處理
+  }
   if (humanKey !== s.phase + ':' + s.seq) { el.textContent = s.config.timeLimit; return; }
   const left = Math.max(0, Math.ceil(s.config.timeLimit - (Date.now() - humanSince) / 1000));
   if (el.textContent !== String(left)) { el.textContent = left; if (left <= 5 && left > 0) A.sfx('tick'); }
@@ -515,6 +551,7 @@ function autoAct() {
 
 // ---------- 自動難度 ----------
 function adaptAfterHand() {
+  if (ON) return;   // 線上由伺服器調整
   const s = st();
   const r = s.result;
   if (!r || G.adaptedHand === s.handNo) return;
@@ -537,6 +574,7 @@ function adaptAfterHand() {
 function setAutoPlay(on) {
   if (!G || autoPlay === on) return;
   A.initAudio();
+  if (ON) { autoPlay = on; selected = -1; tingMode = false; onlineSend({ type: 'autoplay', on }); render(); return; }
   autoPlay = on;
   if (on) { handUsedAuto = true; selected = -1; stopTimer(); }
   else humanKey = '';                      // 收回後重新計時
@@ -550,7 +588,7 @@ function processEvents() {
   for (const e of s.events) {
     if (e.seq <= lastSeq) continue;
     lastSeq = e.seq;
-    const v = VOICE[e.seat] || 'f';
+    const v = VOICE[gSeat(e.seat)] || 'f';
     switch (e.type) {
       case 'handStart': wasTenpai = false; break;
       case 'discard':
@@ -566,16 +604,17 @@ function processEvents() {
       case 'pon': pop(e.seat, '碰'); A.voice('pon_' + v); A.sfx('meld'); break;
       case 'kong': pop(e.seat, '槓'); A.voice('kong_' + v); A.sfx('meld'); break;
       case 'tsumo':
-        for (const w of e.seats) { pop(w, e.special === 'baxian' ? '八仙過海' : '自摸', 'huge'); A.voice('zimo_' + VOICE[w]); }
+        for (const w of e.seats) { pop(w, e.special === 'baxian' ? '八仙過海' : '自摸', 'huge'); A.voice('zimo_' + VOICE[gSeat(w)]); }
         A.sfx('win'); aiEmotes(e.seats, null); break;
       case 'ron':
-        for (const w of e.seats) { pop(w, e.special === 'qiqiangyi' ? '七搶一' : '胡', 'huge'); A.voice('hu_' + VOICE[w]); }
+        for (const w of e.seats) { pop(w, e.special === 'qiqiangyi' ? '七搶一' : '胡', 'huge'); A.voice('hu_' + VOICE[gSeat(w)]); }
         A.sfx('win'); aiEmotes(e.seats, e.loser); break;
       case 'exhausted': pop('center', '流局'); A.voice('draw_f'); A.sfx('draw-game'); break;
     }
   }
 }
 function aiEmotes(winners, loser) {
+  if (ON) return;
   setTimeout(() => {
     for (let seat = 1; seat < 4; seat++) {
       let em = null;
@@ -603,6 +642,7 @@ function toggleEmotes() {
   tray.hidden = false;
   tray.querySelectorAll('button').forEach((b) => b.onclick = () => {
     tray.hidden = true;
+    if (ON) { onlineSend({ type: 'emote', text: b.textContent }); return; }
     showEmote(0, b.textContent);
     // 電腦偶爾回應
     if (Math.random() < 0.35) setTimeout(() => showEmote(1 + Math.floor(Math.random() * 3), ['👍', '😂', '加油', '😤'][Math.floor(Math.random() * 4)]), 1200);
@@ -690,6 +730,8 @@ function showResult() {
   }
   html += `<div class="modal-btns"><button class="btn gold big" id="nextBtn">${over ? '看總成績' : '下一局'}</button></div>`;
   openModal(html);
+  modalKind = 'result';
+  if (ON) return onlineResultButtons(over);
   let auto = s.config.timeLimit ? 15 : 0;
   const nb = $('#nextBtn');
   let iv = null;
@@ -716,6 +758,16 @@ function showStandings() {
   let html = `<h2>總成績</h2>${bust && bust.length ? `<p class="bust-note">💸 ${bust.map((x) => esc(nameOf(x))).join('、')} 籌碼輸光了，這場結束</p>` : ''}<div class="stand">${order.map((seat, i) => `<div><span class="rk">${medal[i]}</span><span class="nm">${esc(nameOf(seat))}${seat === 0 ? '（你）' : ''}</span><span class="${s.scores[seat] - s.rules.startChips >= 0 ? 'plus' : 'minus'}">${fmt(s.scores[seat] - s.rules.startChips)}</span><span>💰${s.scores[seat].toLocaleString('zh-TW')}</span></div>`).join('')}</div>`;
   html += `<p style="text-align:center;font-size:20px">共打了 ${s.handNo} 局</p><div class="modal-btns"><button class="btn gold big" id="againBtn">再玩一場</button><button class="btn green big" id="homeBtn">回到設定</button></div>`;
   openModal(html);
+  modalKind = 'result';
+  if (ON) {
+    const host = ON.room.hostSeat === ON.mySeat;
+    $('#againBtn').textContent = host ? '再玩一場' : '等主人決定…';
+    $('#againBtn').disabled = !host;
+    $('#homeBtn').textContent = '離開房間';
+    $('#againBtn').onclick = () => onlineSend({ type: 'restart' });
+    $('#homeBtn').onclick = () => onlineLeave();
+    return;
+  }
   $('#againBtn').onclick = () => { closeModal(); newGame(); };
   $('#homeBtn').onclick = () => goHome();
 }
@@ -730,8 +782,10 @@ function goHome() {
 }
 
 // ---------- 視窗 ----------
-function openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; $('#modal .modal-box').scrollTop = 0; }
-function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
+let modalKind = '';
+function openModal(html) { modalKind = ''; _openModal(html); }
+function _openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; $('#modal .modal-box').scrollTop = 0; }
+function closeModal() { modalKind = ''; $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
 function rulesHTML() {
   return `<h2>台數表</h2><table class="rules-table"><tr><th>名稱</th><th>台數</th><th>說明</th></tr>${TAI_TABLE.map(([n, t, d]) => `<tr><td>${n}</td><td>${t}</td><td>${d}</td></tr>`).join('')}</table>
   <h2 style="margin-top:16px">規則</h2><ul class="rules-notes">${RULE_NOTES.map((x) => `<li>${x}</li>`).join('')}</ul>`;
@@ -753,6 +807,12 @@ function showMenu() {
   $('#tCorner').onclick = () => { prefs.corner = !prefs.corner; savePrefs(); render(); showMenu(); };
   $('#mRules').onclick = () => showRules(showMenu);
   $('#mQuit').onclick = () => {
+    if (ON) {
+      openModal(`<h2>要離開房間嗎？</h2><p class="res-who" style="text-align:center">你的位子會換電腦打。</p><div class="modal-btns"><button class="btn red big" id="qYes">離開</button><button class="btn gold big" id="qNo">繼續打</button></div>`);
+      $('#qYes').onclick = onlineLeave;
+      $('#qNo').onclick = closeModal;
+      return;
+    }
     openModal(`<h2>要離開嗎？</h2><p class="res-who" style="text-align:center">這一場會先存起來，之後可以按「繼續上一場」。</p><div class="modal-btns"><button class="btn red big" id="qYes">離開</button><button class="btn gold big" id="qNo">繼續打</button></div>`);
     $('#qYes').onclick = goHome;
     $('#qNo').onclick = closeModal;
@@ -763,7 +823,244 @@ $('#menuBtn').onclick = showMenu;
 $('#muteBtn').onclick = () => { A.initAudio(); A.settings.muted = !A.settings.muted; prefs.muted = A.settings.muted; savePrefs(); render(); };
 $('#rotateHint button').onclick = () => { prefs.hintDismissed = true; savePrefs(); render(); layout(); };
 
+// ================= 線上家族牌桌 =================
+// 網址 …/mahjong/#<房間密碼>：有 # 就連線上房間；沒有 # 就是原本的單機版。
+const ROOM_HASH = (location.hash || '').slice(1);
+
+function bootOnline() {
+  if (!ROOM_HASH) return;
+  $('#setup').hidden = true;
+  let key = '';
+  try { key = decodeURIComponent(ROOM_HASH).trim(); } catch { key = ''; }
+  ON = { ws: null, room: null, legal: [], mySeat: 0, key, final: '', retry: 0, ping: null, deadlineAt: 0, nextHandAt: 0 };
+  if (!serverUrl()) return showOnlineCard('closed');
+  if (!key) return showOnlineCard('badkey');
+  if (!prefs.nick) return showOnlineCard('nick');
+  onlineConnect();
+}
+
+function onlineConnect() {
+  if (!ON) return;
+  clearInterval(ON.ping);
+  if (!ON.room) showOnlineCard('connecting');
+  let ws;
+  try { ws = new WebSocket(serverUrl()); } catch { return onlineRetry(); }
+  ON.ws = ws;
+  ws.onopen = () => {
+    ON.retry = 0;
+    let token = '';
+    try { token = localStorage.getItem(TOKEN_KEY) || ''; } catch {}
+    ws.send(JSON.stringify({ type: 'hello', key: ON.key, token, name: prefs.nick }));
+    ON.ping = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 15000);
+  };
+  ws.onmessage = (ev) => {
+    if (ev.data === 'pong' || !ON || ws !== ON.ws) return;
+    let m;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    switch (m.type) {
+      case 'welcome':
+        try { localStorage.setItem(TOKEN_KEY, m.token); } catch {}
+        ON.mySeat = m.seat;
+        $('#netBanner').hidden = true;
+        break;
+      case 'state': $('#netBanner').hidden = true; onState(m); break;
+      case 'toast': showToast(m.text); break;
+      case 'emote': if (G && !$('#game').hidden) showEmote(lSeat(m.seat), m.text); break;
+      case 'error': pop(0, m.text, 'small'); break;
+      case 'badkey': ON.final = 'badkey'; showOnlineCard('badkey'); break;
+      case 'full': ON.final = 'full'; showOnlineCard('full'); break;
+      case 'ended': ON.final = 'ended'; showOnlineCard('left'); break;
+    }
+  };
+  ws.onclose = (ev) => {
+    if (!ON || ws !== ON.ws) return;
+    clearInterval(ON.ping);
+    if (ev.code === 4002) ON.final = 'replaced';
+    if (ev.code === 4005 && !ON.final) ON.final = 'left';
+    if (ON.final) {
+      if (ON.final === 'replaced') showOnlineCard('replaced');
+      else if (ON.final === 'left') showOnlineCard('left');
+      return;
+    }
+    onlineRetry();
+  };
+}
+function onlineRetry() {
+  if (!ON || ON.final) return;
+  if (!$('#game').hidden) $('#netBanner').hidden = false;
+  else showOnlineCard('connecting');
+  const wait = Math.min(8000, 1000 * 2 ** ON.retry++);
+  clearTimeout(ON.retryTimer);
+  ON.retryTimer = setTimeout(onlineConnect, wait);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!ON || ON.final || document.hidden) return;
+  if (!ON.ws || ON.ws.readyState > 1) { clearTimeout(ON.retryTimer); ON.retry = 0; onlineConnect(); }
+});
+function onlineSend(o) { if (ON && ON.ws && ON.ws.readyState === 1) ON.ws.send(JSON.stringify(o)); }
+
+function onlineLeave() {
+  if (!ON) return;
+  ON.final = 'left';
+  onlineSend({ type: 'leave' });
+  try { localStorage.removeItem(TOKEN_KEY); } catch {}
+  setTimeout(() => { try { ON.ws.close(1000); } catch {} }, 300);
+  closeModal();
+  showOnlineCard('left');
+}
+
+function goSolo() {
+  if (ON) { ON.final = 'solo'; try { ON.ws && ON.ws.close(1000); } catch {} clearInterval(ON.ping); clearTimeout(ON.retryTimer); }
+  ON = null; G = null;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+  closeModal();
+  $('#netBanner').hidden = true;
+  $('#online').hidden = true; $('#game').hidden = true;
+  goHome();
+}
+
+// 收到伺服器的完整畫面
+function onState(m) {
+  ON.room = m.room;
+  ON.mySeat = m.room.mySeat;
+  if (m.room.status !== 'playing' || !m.view) {
+    if (!$('#game').hidden) { $('#game').hidden = true; closeModal(); clearTimeout(resultTimer); stopTimer(); }
+    G = null;
+    return renderLobby();
+  }
+  const s = viewToLocal(m.view, m.events, ON.mySeat);
+  ON.legal = legalToLocal(m.legal);
+  ON.deadlineAt = m.room.deadlineIn ? Date.now() + m.room.deadlineIn : 0;
+  ON.nextHandAt = m.room.nextHandIn ? Date.now() + m.room.nextHandIn : 0;
+  autoPlay = !!m.room.seats[ON.mySeat].autoPlay;
+  const first = !G || $('#game').hidden;
+  const prev = G && G.state;
+  G = { state: s, difficulty: m.room.config.difficulty, strength: m.room.strength, lastAdapt: m.room.lastAdapt, online: true };
+  if (first) {
+    $('#online').hidden = true; $('#setup').hidden = true; $('#game').hidden = false;
+    lastSeq = s.seq; selected = -1; tingMode = false;
+    resultShownFor = s.phase === 'handEnd' || s.phase === 'gameEnd' ? 0 : s.handNo;
+    closeModal();
+    layout();
+  } else if (prev && (prev.handNo !== s.handNo || s.seq < lastSeq)) {
+    if (s.seq < lastSeq) lastSeq = 0;
+    if (modalKind === 'result') closeModal();
+    selected = -1; tingMode = false;
+  }
+  if (prev && prev.phase !== s.phase && (s.phase === 'discard' || s.phase === 'claim') && modalKind === 'result') closeModal();
+  processEvents();
+  render();
+  schedule();
+}
+
+function onlineSchedule() {
+  const s = st();
+  if (s.phase === 'handEnd' || s.phase === 'gameEnd') {
+    stopTimer();
+    if (resultShownFor !== s.handNo) {
+      resultShownFor = s.handNo;
+      clearTimeout(resultTimer);
+      resultTimer = setTimeout(showResult, 1700);
+    } else if (modalKind === 'result' && $('#nextBtn')) updateNextBtn();
+    return;
+  }
+  const mine = legal0().length > 0;
+  if (mine) startTimer(); else stopTimer();
+}
+
+function onlineResultButtons(over) {
+  const nb = $('#nextBtn');
+  if (over) { nb.onclick = () => { closeModal(); showStandings(); }; return; }
+  nb.onclick = () => { onlineSend({ type: 'next' }); nb.dataset.sent = '1'; updateNextBtn(); };
+  updateNextBtn();
+  const iv = setInterval(() => { if (!document.body.contains(nb)) return clearInterval(iv); updateNextBtn(); }, 500);
+}
+function updateNextBtn() {
+  const nb = $('#nextBtn');
+  if (!nb || !ON || !ON.room) return;
+  const left = ON.nextHandAt ? Math.max(0, Math.ceil((ON.nextHandAt - Date.now()) / 1000)) : 0;
+  const waiting = ON.room.seats.map((x, i) => (x.human && x.connected && !x.autoPlay && !ON.room.ready[i] ? x.name : null)).filter(Boolean);
+  if (nb.dataset.sent || ON.room.ready[ON.mySeat]) {
+    nb.disabled = true;
+    nb.textContent = waiting.length ? `等 ${waiting.join('、')}…（${left}）` : '馬上開始…';
+  } else nb.textContent = `下一局（${left}）`;
+}
+
+// ---------- 大廳與訊息畫面 ----------
+const WIND4 = ['東', '南', '西', '北'];
+function showOnlineCard(kind) {
+  $('#setup').hidden = true; $('#game').hidden = true; $('#online').hidden = false;
+  closeModal();
+  $('#netBanner').hidden = true;
+  const solo = `<button class="btn green big" id="soloBtn">自己玩（單機）</button>`;
+  const T = {
+    connecting: `<p class="big-msg">連線中…</p><p class="sub-msg">正在進入家族牌桌</p>`,
+    closed: `<p class="big-msg">線上牌桌還沒開放</p><p class="sub-msg">可以先自己跟電腦玩</p><div class="setup-btns">${solo}</div>`,
+    badkey: `<p class="big-msg">連結不完整，請跟家人要完整的連結</p><div class="setup-btns">${solo}</div>`,
+    full: `<p class="big-msg">房間滿了</p><p class="sub-msg">已經有 4 個人在打，等一下再來</p><div class="setup-btns"><button class="btn gold big" id="retryBtn">再試一次</button>${solo}</div>`,
+    left: `<p class="big-msg">你已經離開牌桌</p><div class="setup-btns"><button class="btn gold big" id="retryBtn">回到牌桌</button>${solo}</div>`,
+    replaced: `<p class="big-msg">你在別的視窗打開了牌桌</p><div class="setup-btns"><button class="btn gold big" id="retryBtn">在這裡打</button>${solo}</div>`,
+    nick: `<label class="row"><span class="lbl">你的暱稱</span><input id="onick" maxlength="8" placeholder="輸入暱稱" autocomplete="off"></label><div class="setup-btns"><button class="btn gold big" id="enterBtn">進入牌桌</button>${solo}</div>`,
+  };
+  $('#onlineCard').innerHTML = T[kind] || '';
+  const sb = $('#soloBtn'); if (sb) sb.onclick = goSolo;
+  const rb = $('#retryBtn'); if (rb) rb.onclick = () => { ON.final = ''; ON.retry = 0; ON.room = null; onlineConnect(); };
+  const eb = $('#enterBtn');
+  if (eb) eb.onclick = () => {
+    const n = ($('#onick').value || '').trim().slice(0, 8);
+    if (!n) { $('#onick').focus(); $('#onick').style.borderColor = '#ff3b30'; return; }
+    prefs.nick = n; savePrefs(); A.initAudio(); A.preload(); onlineConnect();
+  };
+}
+
+function renderLobby() {
+  $('#setup').hidden = true; $('#game').hidden = true; $('#online').hidden = false;
+  const r = ON.room;
+  const host = r.hostSeat === ON.mySeat;
+  const hostName = r.hostSeat != null ? r.seats[r.hostSeat].name : '';
+  const seats = r.seats.map((x, i) => `<div class="lob-seat ${x.human ? 'human' : 'bot'} ${i === ON.mySeat ? 'me' : ''}">
+      <span class="lob-wind">${WIND4[i]}</span><span class="lob-name">${esc(x.name)}${i === ON.mySeat ? '（你）' : ''}</span>
+      <span class="who ${x.human ? (x.connected ? 'human' : 'away') : 'bot'}">${x.host ? '👑' : ''}${x.human ? (x.connected ? '真人' : '斷線中') : '電腦'}</span></div>`).join('');
+  const c = r.config;
+  const seg = (name, opts) => `<div class="seg ${host ? '' : 'ro'}" data-name="${name}">${opts.map(([v, t]) => `<button data-v="${v}" class="${String(c[name]) === String(v) ? 'on' : ''}" ${host ? '' : 'disabled'}>${t}</button>`).join('')}</div>`;
+  $('#onlineCard').innerHTML = `
+    <p class="lob-title">家族牌桌</p>
+    <div class="lob-seats">${seats}</div>
+    <div class="row"><span class="lbl">打幾圈</span>${seg('rounds', [[1, '一圈'], [2, '兩圈'], [4, '一將']])}</div>
+    <div class="row"><span class="lbl">出牌限時</span>${seg('timeLimit', [[0, '不限'], [15, '15 秒'], [30, '30 秒']])}</div>
+    <div class="row"><span class="lbl">電腦強度</span>${seg('difficulty', [['easy', '簡單'], ['normal', '普通'], ['hard', '困難'], ['auto', '自動']])}</div>
+    ${host ? `<p class="sub-msg">沒到的位子由電腦打。家人隨時可以用同一個連結加入，接手電腦的位子。</p>
+      <div class="setup-btns"><button class="btn gold big" id="lobStart">開始打牌</button></div>`
+    : `<p class="big-msg wait">等 ${esc(hostName)} 開始…</p>`}
+    <div class="setup-btns"><button class="btn plain" id="lobLeave">離開牌桌</button><button class="btn plain" id="lobRules">看台數表</button></div>`;
+  if (host) {
+    $('#onlineCard').querySelectorAll('.seg').forEach((sg) => sg.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const name = sg.dataset.name;
+      const v = name === 'difficulty' ? b.dataset.v : Number(b.dataset.v);
+      const cfg = { ...ON.room.config, [name]: v };
+      prefs[name] = v; savePrefs();
+      ON.room.config = cfg; renderLobby();
+      onlineSend({ type: 'config', config: cfg });
+    }));
+    $('#lobStart').onclick = () => { A.initAudio(); A.preload(); onlineSend({ type: 'start', config: ON.room.config }); };
+  }
+  $('#lobLeave').onclick = onlineLeave;
+  $('#lobRules').onclick = () => showRules();
+}
+
+function showToast(text) {
+  const box = $('#toasts');
+  const d = document.createElement('div');
+  d.className = 'toast';
+  d.textContent = text;
+  box.appendChild(d);
+  while (box.children.length > 3) box.firstChild.remove();
+  setTimeout(() => d.remove(), 4000);
+}
+
 initSetup();
+bootOnline();
 // 測試用掛勾
 // 測試用：快轉 n 步（全部用電腦決策），不影響一般遊玩
 function fastForward(n, stopBeforeEnd = true) {
@@ -781,4 +1078,4 @@ function fastForward(n, stopBeforeEnd = true) {
   lastSeq = st().seq;
   save(); render(); schedule();
 }
-window.__mj = { get G() { return G; }, E, render, afterChange, showResult, fastForward };
+window.__mj = { get G() { return G; }, get ON() { return ON; }, E, render, afterChange, showResult, fastForward };

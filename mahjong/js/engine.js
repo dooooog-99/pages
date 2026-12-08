@@ -1060,8 +1060,10 @@ export function getView(state, seat) {
     scores: state.scores.slice(),
     dealer: state.dealer,
     dealerStreak: state.dealerStreak,
+    dealerPasses: state.dealerPasses,
     roundWind: state.roundWind,
     handNo: state.handNo,
+    seq: state.seq,
     result: state.result,
     remaining: wallRemaining(state),
     turn: h.turn,
@@ -1078,6 +1080,7 @@ export function getView(state, seat) {
       diTing: !!(p.declared && p.declaredFirst),
       guoShui: i === seat ? !!p.guoShui : undefined,
       noTsumo: i === seat ? !!p.noTsumo : undefined,
+      declaredWaits: i === seat && p.declaredWaits ? p.declaredWaits.slice() : undefined,
     })),
     claim: h.claim ? { kind: h.claim.kind, tile: h.claim.tile, from: h.claim.from, myOptions: h.claim.options[seat] || null, responded: h.claim.responses[seat] !== undefined } : null,
   };
@@ -1101,6 +1104,14 @@ export function cloneState(s) {
 }
 
 // 事件也要依座位遮蔽（未來伺服器用）
+// 別人摸到的牌、別人暗槓的牌（牌局進行中）、別人「過水」都是不公開的
 export function eventsFor(state, seat, sinceSeq = 0) {
-  return state.events.filter((e) => e.seq > sinceSeq).map((e) => (e.type === 'draw' && e.seat !== seat ? { ...e, tile: null } : e));
+  const ended = state.phase === 'handEnd' || state.phase === 'gameEnd';
+  return state.events
+    .filter((e) => e.seq > sinceSeq && !((e.type === 'guoShui' || e.type === 'guoShuiEnd') && e.seat !== seat))
+    .map((e) => {
+      if (e.type === 'draw' && e.seat !== seat) return { ...e, tile: null };
+      if (e.type === 'kong' && e.kind === 'akong' && e.seat !== seat && !ended) return { ...e, tile: null };
+      return e;
+    });
 }
