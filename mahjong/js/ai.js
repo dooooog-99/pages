@@ -1,5 +1,5 @@
 // 電腦玩家：只拿 getView() 的視角（看不到別人的手牌與牌牆）。
-import { countsOf, shanten, visibleCounts, isHonor, suitOf, waitsOf, seatWind as _sw } from './engine.js?v=5';
+import { countsOf, shanten, visibleCounts, isHonor, suitOf, waitsOf, seatWind as _sw } from './engine.js?v=6';
 
 const rand = (rng) => (rng ? rng() : Math.random());
 

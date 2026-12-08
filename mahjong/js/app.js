@@ -1,12 +1,12 @@
-import * as E from './engine.js?v=5';
-import { decide, maybeEmote } from './ai.js?v=5';
-import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=5';
-import { timeoutAction } from './timeout.js?v=5';
-import { tileSVG } from './tiles.js?v=5';
-import * as A from './audio.js?v=5';
-import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=5';
-import { serverUrl } from './config.js?v=5';
-import { viewToLocal, legalToLocal } from './online-view.js?v=5';
+import * as E from './engine.js?v=6';
+import { decide, maybeEmote } from './ai.js?v=6';
+import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=6';
+import { timeoutAction } from './timeout.js?v=6';
+import { tileSVG } from './tiles.js?v=6';
+import * as A from './audio.js?v=6';
+import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=6';
+import { serverUrl } from './config.js?v=6';
+import { viewToLocal, legalToLocal } from './online-view.js?v=6';
 
 const $ = (s) => document.querySelector(s);
 const POS = ['bottom', 'right', 'top', 'left'];
@@ -877,6 +877,8 @@ function onlineConnect() {
     clearInterval(ON.ping);
     if (ev.code === 4002) ON.final = 'replaced';
     if (ev.code === 4005 && !ON.final) ON.final = 'left';
+    // 伺服器因太久沒心跳關掉連線（4003）：大廳裡位子已換回電腦，但這台手機可能只是暫時沒網路，重新連上就拿回位子
+    if (ev.code === 4003) ON.retry = Math.max(ON.retry, 2);
     if (ON.final) {
       if (ON.final === 'replaced') showOnlineCard('replaced');
       else if (ON.final === 'left') showOnlineCard('left');
@@ -1003,6 +1005,7 @@ function showOnlineCard(kind) {
     nick: `<label class="row"><span class="lbl">你的暱稱</span><input id="onick" maxlength="8" placeholder="輸入暱稱" autocomplete="off"></label><div class="setup-btns"><button class="btn gold big" id="enterBtn">進入牌桌</button>${solo}</div>`,
   };
   $('#onlineCard').innerHTML = T[kind] || '';
+  $('#onlineDock').hidden = true; $('#onlineDock').innerHTML = '';
   const sb = $('#soloBtn'); if (sb) sb.onclick = goSolo;
   const rb = $('#retryBtn'); if (rb) rb.onclick = () => { ON.final = ''; ON.retry = 0; ON.room = null; onlineConnect(); };
   const eb = $('#enterBtn');
@@ -1029,10 +1032,13 @@ function renderLobby() {
     <div class="row"><span class="lbl">打幾圈</span>${seg('rounds', [[1, '一圈'], [2, '兩圈'], [4, '一將']])}</div>
     <div class="row"><span class="lbl">出牌限時</span>${seg('timeLimit', [[0, '不限'], [15, '15 秒'], [30, '30 秒']])}</div>
     <div class="row"><span class="lbl">電腦強度</span>${seg('difficulty', [['easy', '簡單'], ['normal', '普通'], ['hard', '困難'], ['auto', '自動']])}</div>
-    ${host ? `<p class="sub-msg">沒到的位子由電腦打。家人隨時可以用同一個連結加入，接手電腦的位子。</p>
-      <div class="setup-btns"><button class="btn gold big" id="lobStart">開始打牌</button></div>`
+    ${host ? `<p class="sub-msg">沒到的位子由電腦打。家人隨時可以用同一個連結加入，接手電腦的位子。</p>`
     : `<p class="big-msg wait">等 ${esc(hostName)} 開始…</p>`}
-    <div class="setup-btns"><button class="btn plain" id="lobLeave">離開牌桌</button><button class="btn plain" id="lobRules">看台數表</button></div>`;
+    <div class="setup-btns"><button class="btn plain" id="lobLeave">離開牌桌</button><button class="btn plain" id="lobRules">看台數表</button></div>
+`;
+  const dock = $('#onlineDock');
+  dock.innerHTML = host ? `<button class="btn gold big" id="lobStart">開始打牌</button>` : '';
+  dock.hidden = !host;
   if (host) {
     $('#onlineCard').querySelectorAll('.seg').forEach((sg) => sg.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
