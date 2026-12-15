@@ -1,12 +1,13 @@
-import * as E from './engine.js?v=6';
-import { decide, maybeEmote } from './ai.js?v=6';
-import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=6';
-import { timeoutAction } from './timeout.js?v=6';
-import { tileSVG } from './tiles.js?v=6';
-import * as A from './audio.js?v=6';
-import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=6';
-import { serverUrl } from './config.js?v=6';
-import { viewToLocal, legalToLocal } from './online-view.js?v=6';
+import * as E from './engine.js?v=7';
+import { decide, maybeEmote } from './ai.js?v=7';
+import { recordHand, evaluate, START_STRENGTH } from './adaptive.js?v=7';
+import { timeoutAction } from './timeout.js?v=7';
+import { tileSVG } from './tiles.js?v=7';
+import * as A from './audio.js?v=7';
+import { TAI_TABLE, RULE_NOTES } from './taitable.js?v=7';
+import { serverUrl } from './config.js?v=7';
+import { viewToLocal, legalToLocal } from './online-view.js?v=7';
+import { CHARS, avatarSVG } from './avatars.js?v=7';
 
 const $ = (s) => document.querySelector(s);
 const POS = ['bottom', 'right', 'top', 'left'];
@@ -140,36 +141,118 @@ function save() { if (ON) return; try { localStorage.setItem(SAVE_KEY, JSON.stri
 function loadSave() { try { const g = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); return g && g.state && g.state.v === 1 ? g : null; } catch { return null; } }
 
 // ---------- 版面尺寸 ----------
-function layout() {
+function viewMode() {
+  const W = document.documentElement.clientWidth || window.innerWidth, H = document.documentElement.clientHeight || window.innerHeight;
+  return H > W ? 'port' : (H <= 500 ? 'land' : 'desk');
+}
+// 大螢幕（比 1366x768 大的桌機）：整個畫面照 1366x768 排，再用 zoom 等比放大，看起來像 1366 畫面放大
+function applyStageScale() {
   const W = window.innerWidth, H = window.innerHeight;
-  const portrait = H > W;
+  let s = 1;
+  if (W > H && H > 500 && (W > 1366 || H > 768)) s = Math.min(W / 1366, H / 768);
+  const z = s > 1.001 ? String(Math.round(s * 10000) / 10000) : '';
+  if (document.body.style.zoom !== z) document.body.style.zoom = z;
+}
+function layout() {
+  applyStageScale();
+  const W = document.documentElement.clientWidth || window.innerWidth, H = document.documentElement.clientHeight || window.innerHeight;
+  const mode = viewMode();
+  document.body.dataset.vm = mode;
   let hw;
-  if (portrait) hw = Math.min(64, Math.floor((W - 30) / 9.6));
-  else hw = Math.min(96, Math.floor((W - 34) / 18.2), Math.floor((H * 0.19) / 1.33));
-  hw = Math.max(28, hw);
+  if (mode === 'port') {
+    // 兩排手牌：每排最多 9 張（16 張暗牌＋摸牌＝9＋8），牌寬至少 40（390 寬時 40）
+    hw = Math.max(30, Math.min(48, Math.floor((W - 12 - 8 * 2) / 9)));
+  } else if (mode === 'land') hw = Math.min(40, Math.floor((W - 20) / 19.5), Math.floor((H * 0.19) / 1.33));
+  else hw = Math.min(66, Math.floor((W - 60) / 18.6), Math.floor((H * 0.17) / 1.33));
+  hw = Math.max(26, hw);
   const root = document.documentElement.style;
   root.setProperty('--hw', hw + 'px');
-  root.setProperty('--mw', Math.max(22, Math.round(hw * (portrait ? 0.62 : 0.6))) + 'px');
-  root.setProperty('--side', portrait ? '1fr' : Math.round(Math.max(118, Math.min(300, W * 0.16))) + 'px');
+  root.setProperty('--mw', Math.max(22, Math.round(hw * (mode === 'port' ? 0.62 : 0.6))) + 'px');
   root.setProperty('--ow', Math.max(16, Math.min(30, Math.round(Math.min(W, H) / 26))) + 'px');
-  requestAnimationFrame(sizeRivers);
+  requestAnimationFrame(() => { sizeRivers(); layoutHand(); });
+}
+// 牌河：上下家橫排、左右家直排。牌變多時依序：①換欄數（上下家多幾欄、左右家多幾欄）讓牌河變寬變矮
+// ②把中間的圓盤縮小 ③整區一起縮小。每一種都會檢查：不超出桌布、牌河互不重疊、不壓到邊緣的蓋牌／花牌／副露與圓盤。
+const POND = {
+  desk: { tb: [12, 10, 14, 9], side: [4, 3, 5, 6], max: 40 },
+  port: { tb: [6, 7, 8, 5, 9], side: [2, 3, 4], max: 34 },
+  land: { tb: [12, 14, 10, 16], side: [4, 3, 5, 6], max: 22 },
+};
+const DIAL = { desk: [104, 88, 72], port: [104, 84, 66, 52], land: [84, 68, 54] };
+const rectOf = (e) => e.getBoundingClientRect();
+function overlapArea(a, b, pad = 0) {
+  const x = Math.min(a.right, b.right + pad) - Math.max(a.left, b.left - pad);
+  const y = Math.min(a.bottom, b.bottom + pad) - Math.max(a.top, b.top - pad);
+  return x > 1 && y > 1 ? x * y : 0;
+}
+// 左右兩側蓋著的牌：直排太長時縮小，不要超出桌布上下緣
+function fitEdgeBacks() {
+  const cell = $('#riversCell');
+  const ch = cell.clientHeight;
+  for (const pos of ['left', 'right']) {
+    const el = $(`#edges .edge-backs.${pos}`);
+    if (!el) continue;
+    el.style.removeProperty('--bw');
+    const n = el.children.length;
+    if (!n) continue;
+    const base = parseFloat(getComputedStyle(el.querySelector('.tile')).getPropertyValue('--bw')) || el.querySelector('.tile').getBoundingClientRect().height;
+    const gap = parseFloat(getComputedStyle(el).rowGap) || 1;
+    const fit = Math.floor((ch - 8 - (n - 1) * gap) / n);
+    if (fit < base) el.style.setProperty('--bw', Math.max(6, fit) + 'px');
+  }
 }
 function sizeRivers() {
   const cell = $('#riversCell');
-  if (!cell || $('#game').hidden) return;
-  const r = cell.getBoundingClientRect();
-  const wide = window.innerWidth > window.innerHeight;
-  $('#rivers').classList.toggle('wide', wide);
-  // 橫向：5+12+5 個牌寬、高 2.85+6.9+2.85；直向：5+9+5、高 4.2+6.9+4.2
-  const cw = wide ? 22 : 19.4, ch = wide ? 12.6 : 15.3;
-  const rw = Math.max(11, Math.min(46, Math.floor((r.width - 50) / cw), Math.floor((r.height - 26) / ch)));
-  const cur = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--rw'));
-  if (cur !== rw) document.documentElement.style.setProperty('--rw', rw + 'px');
-  // 河牌太多時縮小，避免最新的牌被擠出框外
-  const cap = wide ? [24, 25, 24, 25] : [27, 25, 27, 25];
-  for (let seat = 0; seat < 4; seat++) {
-    const el = $('#river' + seat);
-    if (el) el.classList.toggle('dense', el.children.length > cap[seat]);
+  if (!cell || $('#game').hidden || !G) return;
+  fitEdgeBacks();
+  const mode = viewMode();
+  const P = POND[mode];
+  const root = document.documentElement.style;
+  const rivers = [0, 1, 2, 3].map((i) => $('#river' + i));
+  const setCols = (tb, side) => { for (let seat = 0; seat < 4; seat++) rivers[seat].style.setProperty('--pc', (seat === 0 || seat === 2) ? tb : side); };
+  const ok = (rw) => {
+    root.setProperty('--rw', rw + 'px');
+    const cr = rectOf(cell);
+    const R = rivers.map(rectOf);
+    for (const r of R) if (r.width && (r.left < cr.left + 2 || r.right > cr.right - 2 || r.top < cr.top + 2 || r.bottom > cr.bottom - 2)) return false;
+    for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) if (R[i].width && R[j].width && overlapArea(R[i], R[j], 3)) return false;
+    const edges = [...document.querySelectorAll('#edges > div')].map(rectOf);
+    for (const r of R) for (const e of edges) if (r.width && e.width && overlapArea(r, e, 2)) return false;
+    const dial = $('#center .dial');
+    if (dial) { const d = rectOf(dial); for (const r of R) if (r.width && overlapArea(r, d, 2)) return false; }
+    return true;
+  };
+  const dials = DIAL[mode];
+  let best = null;
+  outer:
+  for (let rw = P.max; rw >= 9; rw--) {
+    for (const dial of dials) {
+      root.setProperty('--dial', dial + 'px');
+      for (const tb of P.tb) for (const side of P.side) {
+        setCols(tb, side);
+        if (ok(rw)) { best = { rw, dial, tb, side }; break outer; }
+      }
+    }
+  }
+  if (!best) { best = { rw: 9, dial: dials[dials.length - 1], tb: P.tb[0], side: P.side[0] }; setCols(best.tb, best.side); }
+  root.setProperty('--dial', best.dial + 'px');
+  root.setProperty('--rw', best.rw + 'px');
+  guardDial();
+}
+// 保險：排好之後再逐張檢查打出的牌有沒有壓到中間圓盤；有的話先縮小牌河，再縮小圓盤，直到不重疊
+function guardDial() {
+  const dial = $('#center .dial');
+  if (!dial) return;
+  const root = document.documentElement.style;
+  const tiles = () => [...document.querySelectorAll('#rivers .river .tile')];
+  const hits = () => { const d = rectOf(dial); return tiles().some((t) => overlapArea(rectOf(t), d, 1)); };
+  if (!tiles().length || !hits()) return;
+  let rw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rw')) || 20;
+  let dl = parseFloat(getComputedStyle(dial).width) || 52;
+  for (let k = 0; k < 40 && hits(); k++) {
+    if (rw > 12) { rw -= 1; root.setProperty('--rw', rw + 'px'); }
+    else if (dl > 40) { dl -= 4; root.setProperty('--dial', dl + 'px'); }
+    else break;
   }
 }
 window.addEventListener('resize', () => { if (G) { layout(); render(); } });
@@ -181,7 +264,7 @@ function render() {
   const h = s.hand;
   const dealerNo = (s.dealerPasses % 4) + 1;
   $('#roundInfo').innerHTML = `${E.WIND_ZH[s.roundWind]}風圈 第${dealerNo}局` + (s.dealerStreak ? `・連${s.dealerStreak}` : '') + `<span class="extra">・底${s.rules.base} 台${s.rules.perTai}</span>`;
-  $('#levelBadge').innerHTML = G.difficulty === 'auto' ? `電腦強度<br><b>${G.strength}/10</b>` : `電腦<br><b>${LV_ZH[G.difficulty]}</b>`;
+  $('#levelBadge').innerHTML = G.difficulty === 'auto' ? `電腦 <b>${G.strength}/10</b>` : `電腦 <b>${LV_ZH[G.difficulty]}</b>`;
   $('#levelBadge').title = G.difficulty === 'auto' ? '自動難度：依你最近的表現調整' : '電腦難度';
   $('#wallInfo').innerHTML = `剩 <b>${Math.max(0, wallLeft(s))}</b> 張`;
   $('#muteBtn').textContent = A.settings.muted ? '🔇' : '🔊';
@@ -189,12 +272,15 @@ function render() {
   const turnSeat = s.phase === 'discard' ? h.turn : -1;
   for (let seat = 1; seat < 4; seat++) renderOpp(seat, turnSeat);
   for (let seat = 0; seat < 4; seat++) renderRiver(seat);
+  renderEdges();
   renderCenter(turnSeat);
   renderMe(turnSeat, pend);
   sizeRivers();
+  layoutHand();
   $('#rotateHint').classList.toggle('dismissed', !!prefs.hintDismissed);
 }
 
+function windOf(seat) { return E.WIND_ZH[E.seatWind(st(), seat)]; }
 function windBadge(seat) {
   const s = st();
   const w = E.seatWind(s, seat);
@@ -219,20 +305,51 @@ function seatTag(local) {
   if (x.autoPlay) return `<span class="who auto">${crown}真人・自動</span>`;
   return `<span class="who human">${crown}真人</span>`;
 }
+// 頭像表情：胡牌的人開心、放槍的人驚訝
+function exprOf(seat) {
+  const s = st();
+  const r = s.result;
+  if (r && (s.phase === 'handEnd' || s.phase === 'gameEnd')) {
+    if (r.type !== 'draw' && (r.winners || []).some((w) => w.seat === seat)) return 'happy';
+    if (r.type !== 'draw' && r.loser === seat) return 'surprised';
+  }
+  return 'normal';
+}
 function renderOpp(seat, turnSeat) {
   const s = st();
   const p = s.hand.players[seat];
   const el = $('#opp' + seat);
   const reveal = s.phase === 'handEnd' || s.phase === 'gameEnd';
-  const ow = 'var(--ow)';
-  const backs = Math.min(p.hand.length, 17);
+  const wind = windOf(seat);
+  const c = CHARS[wind] || CHARS['東'];
+  const dealer = seat === s.dealer;
   el.classList.toggle('turn', turnSeat === seat);
+  el.style.setProperty('--c', c.color);
+  el.style.setProperty('--tint', c.tint);
   el.innerHTML = `
-    <div class="pinfo">${windBadge(seat)}<span class="pname">${esc(nameOf(seat))}</span>${seatTag(seat)}${p.declared ? `<span class="ting-tag">${p.declaredFirst ? '地聽' : '聽'}</span>` : ''}</div>
-    <div class="pinfo"><span class="chips">💰${s.scores[seat].toLocaleString('zh-TW')}</span><span class="hcount">手牌 ${p.hand.length} 張</span></div>
-    ${p.melds.length ? `<div class="melds">${meldsHTML(p, ow, reveal)}</div>` : ''}
-    ${p.flowers.length ? `<div class="flowers">${flowersHTML(p, 'calc(var(--ow) * .8)')}</div>` : ''}
-    <div class="backs">${reveal ? p.hand.map((t) => tileEl(t, '', 'calc(var(--ow) * .9)')).join('') : Array.from({ length: Math.min(backs, 8) }, () => tileEl(-1, '', 'calc(var(--ow) * .55)')).join('')}</div>`;
+    <div class="avatar">${avatarSVG(wind, exprOf(seat))}</div>
+    <div class="plate"><div class="in"><span class="wd ${dealer ? 'dealer' : ''}">${wind}</span><span class="pname">${esc(nameOf(seat))}</span><span class="sc">${s.scores[seat].toLocaleString('zh-TW')}</span>${p.declared ? `<span class="ting-tag">${p.declaredFirst ? '地聽' : '聽'}</span>` : ''}</div></div>
+    ${seatTag(seat) ? `<div class="seat-tag">${seatTag(seat)}</div>` : ''}
+    ${p.melds.length || p.flowers.length ? `<div class="opp-open${p.melds.length >= 3 ? ' many' : ''}">${p.melds.length ? `<span class="melds">${meldsHTML(p, '', reveal)}</span>` : ''}${p.flowers.length ? `<span class="flowers">${flowersHTML(p, '')}</span>` : ''}</div>` : ''}`;
+}
+
+// 對手蓋著的手牌、各家副露與花牌：貼在桌布內側邊緣
+function renderEdges() {
+  const s = st();
+  const reveal = s.phase === 'handEnd' || s.phase === 'gameEnd';
+  let layer = $('#edges');
+  if (!layer) { layer = document.createElement('div'); layer.id = 'edges'; $('#riversCell').appendChild(layer); }
+  let html = '';
+  for (let seat = 0; seat < 4; seat++) {
+    const p = s.hand.players[seat];
+    const pos = POS[seat];
+    if (seat !== 0 && !reveal) html += `<div class="edge-backs ${pos}">${Array.from({ length: Math.min(p.hand.length, 17) }, () => tileEl(-1)).join('')}</div>`;
+    if (seat !== 0 && reveal) html += `<div class="edge-backs reveal ${pos}">${p.hand.map((t) => tileEl(t)).join('')}</div>`;
+    if (seat !== 0) continue;
+    if (p.melds.length) html += `<div class="edge-melds ${pos}">${meldsHTML(p, '', true)}</div>`;
+    if (p.flowers.length) html += `<div class="edge-flowers ${pos}">${flowersHTML(p, '')}</div>`;
+  }
+  layer.innerHTML = html;
 }
 
 function renderRiver(seat) {
@@ -245,16 +362,12 @@ function renderRiver(seat) {
 
 function renderCenter(turnSeat) {
   const s = st();
-  const ld = s.hand.lastDiscard;
-  let last = '';
-  if (ld && (s.phase === 'claim' || s.phase === 'discard')) {
-    last = `<div class="c-last">${tileEl(ld.tile)}<span>${esc(SEAT_ZH[ld.seat])}<br>打出</span></div>`;
-  }
   let turn = '';
   if (turnSeat === 0) turn = '輪到你了';
   else if (turnSeat > 0) turn = `輪到 ${esc(nameOf(turnSeat))}`;
   else if (s.phase === 'claim' || s.phase === 'robkong') turn = '等待吃碰…';
-  $('#center').innerHTML = `<div class="c-round">${E.WIND_ZH[s.roundWind]}風圈</div><div class="c-left">剩 ${Math.max(0, wallLeft(s))} 張</div>${last}<div class="c-turn">${turn}</div>`;
+  const streak = s.dealerStreak ? `連${s.dealerStreak}` : '';
+  $('#center').innerHTML = `<div class="dial"><div class="big">${E.WIND_ZH[s.roundWind]}</div><div class="sub">剩 ${Math.max(0, wallLeft(s))} 張${streak ? '・' + streak : ''}</div></div>`;
 }
 
 function myDisplay() {
@@ -281,15 +394,16 @@ function renderMe(turnSeat, pend) {
   const tingTiles = new Set(legalNow.filter((a) => a.ting).map((a) => a.tile));
   if (!tingTiles.size) tingMode = false;
   $('#myBar').classList.toggle('turn', myTurn);
-  $('#myBar').innerHTML = `${windBadge(0)}<span class="pname">${esc(nameOf(0))}</span>${ON && ON.room.hostSeat === ON.mySeat ? '<span class="who host">👑主人</span>' : ''}<span class="chips">💰${s.scores[0].toLocaleString('zh-TW')}</span>
-    ${p.flowers.length ? `<span class="flowers">${flowersHTML(p, 'calc(var(--mw) * .8)')}</span>` : ''}
-    ${p.melds.length ? `<span class="melds">${meldsHTML(p, 'var(--mw)', true)}</span>` : ''}
+  const dealer0 = s.dealer === 0;
+  $('#myBar').innerHTML = `<span id="myHint">${myHintText(myTurn, pend)}</span>
+    <span class="me-plate"><span class="in"><span class="wd">${windOf(0)}</span>${dealer0 ? '<span class="zh">莊</span>' : ''}<span class="pname">${esc(nameOf(0))}</span>${ON && ON.room.hostSeat === ON.mySeat ? '<span class="who host">👑</span>' : ''}<span class="sc">${s.scores[0].toLocaleString('zh-TW')}</span></span></span>
     ${p.declared ? `<span class="ting-badge" title="宣告聽牌後手牌鎖定">${p.declaredFirst ? '地聽' : '已聽牌'}</span>` : ''}
     ${p.guoShui ? `<span class="guo-badge" title="能胡沒胡：要打出一張不能胡的牌才可以再胡">過水中</span>` : ''}
     ${waits.length && !myTurn ? `<span class="waits">聽 ${waits.map((k) => tileEl(k)).join('')}</span>` : ''}
     <button class="auto-btn ${autoPlay ? 'on' : ''}" id="autoBtn" aria-pressed="${autoPlay}">${autoPlay ? '自動打牌中… 按這裡收回' : '🤖 自動打牌'}</button>
     <button class="emote-btn" id="emoteBtn">😊 表情</button>`;
   $('#emoteBtn').onclick = toggleEmotes;
+  fitPortHint();
   $('#autoBtn').onclick = () => setAutoPlay(!autoPlay);
   const hand = $('#myHand');
   hand.classList.toggle('can', myTurn && !autoPlay);
@@ -304,6 +418,55 @@ function renderMe(turnSeat, pend) {
     return `<button class="tile ${i === drawnIdx ? 'drawn' : ''} ${i === selected ? 'sel' : ''} ${cls}" data-i="${i}" aria-label="${E.tileName(t)}">${tileSVG(t, prefs.corner)}</button>`;
   }).join('');
   renderActions(myTurn, pend.includes(0) && !autoPlay);
+}
+
+// 提示列文字
+function myHintText(myTurn, pend) {
+  const s = st();
+  if (s.phase === 'handEnd' || s.phase === 'gameEnd') return '';
+  if (autoPlay) return '自動打牌中';
+  const legal = legal0();
+  if (pend.includes(0)) {
+    if (legal.some((a) => a.type === 'tsumo')) return `摸到${E.tileName(s.hand.players[0].drawn)}，可以自摸`;
+    if (legal.some((a) => a.type === 'hu')) { const a = legal.find((x) => x.type === 'hu'); return `${E.tileName(a.tile)}，可以胡`; }
+    if (s.phase === 'discard') {
+      if (tingMode) return '點一張亮起來的牌，打出就宣告聽牌';
+      return selected >= 0 ? '再點一次，或按「打出」' : (viewMode() === 'port' ? '輪到你，請點牌' : '輪到你了，點一張牌');
+    }
+    const opts = [];
+    if (legal.some((a) => a.type === 'pon')) opts.push('碰');
+    if (legal.some((a) => a.type === 'chi')) opts.push('吃');
+    if (legal.some((a) => a.type === 'mkong')) opts.push('槓');
+    return opts.length ? `可以${opts.join('、')}，或按「過」` : '';
+  }
+  if (s.phase === 'claim' || s.phase === 'robkong') return '等大家決定…';
+  const t = s.hand.turn;
+  return t > 0 ? `輪到 ${esc(nameOf(t))}` : '';
+}
+
+// 手機直向：手牌排兩列（第一列 7～9 張），摸到的牌放第二列最後並隔開
+function layoutHand() {
+  const hand = $('#myHand');
+  if (!hand) return;
+  const tiles = [...hand.querySelectorAll('.tile')];
+  if (viewMode() !== 'port') {
+    hand.style.gridTemplateColumns = '';
+    tiles.forEach((t) => { t.style.gridColumn = ''; t.style.gridRow = ''; t.style.marginLeft = ''; });
+    return;
+  }
+  const n = tiles.length;
+  const r1 = Math.min(9, Math.ceil(n / 2));
+  hand.style.gridTemplateColumns = `repeat(9, var(--hw))`;
+  tiles.forEach((t, i) => {
+    const row = i < r1 ? 1 : 2;
+    const col = (i < r1 ? i : i - r1) + 1;
+    t.style.gridColumn = String(col);
+    t.style.gridRow = String(row);
+    t.style.marginLeft = '';
+  });
+  // 摸到的牌：若在第二列且前面還有牌，往右隔開一點（用 translate，不影響格子）
+  const d = hand.querySelector('.tile.drawn');
+  if (d) d.style.marginLeft = '';
 }
 
 function tenpaiWaits() {
@@ -359,6 +522,12 @@ function renderActions(myTurn, iPending) {
     if (ON && !legal0().length) html = '';
   }
   box.innerHTML = html;
+  const meEl = $('#me');
+  meEl.classList.toggle('has-acts', !!html);
+  // 直向手機：動作列只有「點一張牌…」提示時不另外佔一列（上方提示已經說明）
+  meEl.classList.toggle('acts-hint-only', !!html && !box.querySelector('.act, .timer') && viewMode() === 'port');
+  const pass = box.querySelector('.act.pass');
+  if (pass) box.insertBefore(pass, null);   // 「過」永遠排最後（最右邊）
   box.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => humanAct(JSON.parse(b.dataset.a))));
   const db = $('#discardBtn');
   if (db) db.onclick = () => discardSelected();
@@ -600,14 +769,14 @@ function processEvents() {
       case 'flowerWait': pop(e.seat, '配牌花胡！輪到摸牌就胡', 'small'); break;
       case 'draw': if (e.seat === 0) A.sfx('draw'); break;
       case 'flower': if (!e.initial) { pop(e.seat, '補花', 'small'); A.voice('flower_' + v, 0.8); } break;
-      case 'chi': pop(e.seat, '吃'); A.voice('chi_' + v); A.sfx('meld'); break;
-      case 'pon': pop(e.seat, '碰'); A.voice('pon_' + v); A.sfx('meld'); break;
-      case 'kong': pop(e.seat, '槓'); A.voice('kong_' + v); A.sfx('meld'); break;
+      case 'chi': stamp(e.seat, '吃'); A.voice('chi_' + v); A.sfx('meld'); break;
+      case 'pon': stamp(e.seat, '碰'); A.voice('pon_' + v); A.sfx('meld'); break;
+      case 'kong': stamp(e.seat, '槓'); A.voice('kong_' + v); A.sfx('meld'); break;
       case 'tsumo':
-        for (const w of e.seats) { pop(w, e.special === 'baxian' ? '八仙過海' : '自摸', 'huge'); A.voice('zimo_' + VOICE[gSeat(w)]); }
+        for (const w of e.seats) { celebrate(w, true, e.special === 'baxian' ? '八仙過海' : '自摸'); A.voice('zimo_' + VOICE[gSeat(w)]); }
         A.sfx('win'); aiEmotes(e.seats, null); break;
       case 'ron':
-        for (const w of e.seats) { pop(w, e.special === 'qiqiangyi' ? '七搶一' : '胡', 'huge'); A.voice('hu_' + VOICE[gSeat(w)]); }
+        for (const w of e.seats) { celebrate(w, false, e.special === 'qiqiangyi' ? '七搶一' : '胡'); A.voice('hu_' + VOICE[gSeat(w)]); }
         A.sfx('win'); aiEmotes(e.seats, e.loser); break;
       case 'exhausted': pop('center', '流局'); A.voice('draw_f'); A.sfx('draw-game'); break;
     }
@@ -625,6 +794,125 @@ function aiEmotes(winners, loser) {
     }
   }, 900);
 }
+// 吃／碰／槓：在該家頭像旁蓋一個該角色顏色的圓章（不閃爍）
+function stamp(seat, text) {
+  const d = document.createElement('div');
+  d.className = 'stamp';
+  const wind = windOf(seat);
+  const c = CHARS[wind] || CHARS['東'];
+  d.style.setProperty('--c', c.dark || c.color);
+  d.style.setProperty('--tint', c.tint);
+  d.textContent = text + '！';
+  const mode = viewMode();
+  const size = mode === 'desk' ? 104 : mode === 'land' ? 64 : 70;
+  d.style.width = d.style.height = size + 'px';
+  d.style.fontSize = Math.round(size * 0.36) + 'px';
+  let r;
+  if (seat === 0) r = $('#myBar .me-plate').getBoundingClientRect();
+  else { const a = $('#opp' + seat + ' .avatar'); r = a ? a.getBoundingClientRect() : $('#opp' + seat).getBoundingClientRect(); }
+  let x = r.right + size * 0.35, y = r.top + r.height * 0.35;
+  if (seat === 0 && mode === 'desk') {
+    // 桌機：印章放在桌布左下角自己花牌的右邊，不蓋到花牌
+    const cell = $('#riversCell').getBoundingClientRect();
+    const fl = $('#edges .edge-flowers.bottom');
+    const fr = fl ? fl.getBoundingClientRect() : null;
+    x = (fr && fr.width ? fr.right : cell.left + 6) + size * 0.5 + 14;
+    y = cell.bottom - size * 0.5 - 8;
+  } else if (seat === 0 && mode !== 'land') {
+    // 自己：印章放在名牌正上方，不要蓋住名字
+    const m = $('#me').getBoundingClientRect();
+    x = Math.min(Math.max(r.left + r.width / 2, m.left + size / 2 + 4), m.right - size / 2 - 4);
+    y = r.top - size * 0.55;
+  } else if (seat === 0) {
+    // 橫式手機：名牌在左邊，印章放名牌右側的桌布角落
+    const t = $('#table').getBoundingClientRect();
+    // 放在自己手牌左段的上方，不壓到名牌與「自動打牌」
+    const hd = $('#myHand').getBoundingClientRect();
+    x = hd.left + (hd.right - hd.left) * 0.2;
+    y = t.bottom - size * 0.5;
+  }
+  // 避開頭像與名牌：在右、左、下、上四個位置裡挑第一個不壓到任何頭像／名牌／按鈕的位置
+  if (seat !== 0) {
+    const blocks = [...document.querySelectorAll('#opps .avatar, #opps .plate, .me-plate, #topbar .chip, #topbar > *')]
+      .map((e) => e.getBoundingClientRect()).filter((q) => q.width && q.height);
+    const pl = $('#opp' + seat + ' .plate');
+    const pr = pl ? pl.getBoundingClientRect() : r;
+    const cands = [
+      [r.right + size * 0.55, r.top + r.height * 0.35],
+      [r.left - size * 0.55, r.top + r.height * 0.35],
+      [pr.left + pr.width / 2, pr.bottom + size * 0.55],
+      [r.left + r.width / 2, r.top - size * 0.55],
+      [r.right + size * 0.55, r.bottom + size * 0.3],
+      [r.left - size * 0.55, r.bottom + size * 0.3],
+    ];
+    const W = document.documentElement.clientWidth, H = document.documentElement.clientHeight;
+    const ok = ([cx, cy]) => cx - size / 2 >= 2 && cx + size / 2 <= W - 2 && cy - size / 2 >= 2 && cy + size / 2 <= H - 2
+      && !blocks.some((q) => cx + size / 2 > q.left && cx - size / 2 < q.right && cy + size / 2 > q.top && cy - size / 2 < q.bottom);
+    let pick = cands.find(ok);
+    if (!pick && mode === 'land' && seat === 2) {
+      const tb = $('#table').getBoundingClientRect();
+      pick = [r.left + r.width / 2, tb.top + size * 0.5];
+    }
+    if (!pick && mode === 'port') {
+      // 直式手機上方很擠：放在這一家頭像的正下方（桌布上緣），寧可蓋到一點背面牌也不蓋名字
+      const tb = $('#table').getBoundingClientRect();
+      pick = [Math.min(Math.max(r.left + r.width / 2, size / 2 + 4), document.documentElement.clientWidth - size / 2 - 4), tb.top + size * 0.42];
+    }
+    if (pick) [x, y] = pick;
+  }
+  if (x + size / 2 > window.innerWidth - 4) x = r.left - size * 0.35;
+  if (y - size / 2 < 4) y = size / 2 + 4;
+  d.style.left = x + 'px'; d.style.top = y + 'px';
+  document.body.appendChild(d);
+  setTimeout(() => d.classList.add('out'), 1500);
+  setTimeout(() => d.remove(), 1950);
+}
+
+// 胡／自摸慶祝：彩帶紙花；自摸加金色光芒。自己贏用「你贏了！」，別家贏顯示贏家頭像。
+function celebrate(seat, zimo, label) {
+  const fx = $('#fx');
+  fx.innerHTML = '';
+  const mode = viewMode();
+  const W = window.innerWidth, H = window.innerHeight;
+  const me = seat === 0;
+  const wind = windOf(seat);
+  const c = CHARS[wind] || CHARS['東'];
+  const el = document.createElement('div');
+  el.className = 'cele' + (zimo ? ' zimo' : '');
+  let html = '<div class="veil"></div>';
+  if (zimo) html += '<div class="rays"></div>';
+  const cols = ['#FF6B6B', '#FFC83D', '#4FB3FF', '#4FB39A', '#F28CA6', '#9B8CFF', '#FF9F43'];
+  const n = mode === 'desk' ? 70 : 40;
+  for (let i = 0; i < n; i++) {
+    const x = Math.random() * W, dly = Math.random() * 0.6, dur = 2.2 + Math.random() * 1.2;
+    const w = 8 + Math.random() * 8, h = w * (0.5 + Math.random());
+    html += `<i class="piece" style="left:${x.toFixed(0)}px;width:${w.toFixed(0)}px;height:${h.toFixed(0)}px;background:${cols[i % cols.length]};animation-delay:${dly.toFixed(2)}s;animation-duration:${dur.toFixed(2)}s"></i>`;
+  }
+  if (zimo) {
+    html += `<i class="ribbon" style="left:6%;top:22%;background:#4FB3FF"></i><i class="ribbon" style="right:6%;top:22%;background:#F28CA6"></i>`;
+  }
+  const big = mode === 'desk' ? 170 : mode === 'land' ? 100 : 120;
+  const badgeFs = mode === 'desk' ? 40 : 28;
+  const resFs = mode === 'desk' ? 32 : 22;
+  // 放在牌桌中央
+  const cell = $('#riversCell').getBoundingClientRect();
+  const cy = cell.top + cell.height / 2;
+  const who = me ? '你贏了！' : `${esc(nameOf(seat))} ${zimo ? '自摸' : '胡牌'}！`;
+  if (!me) html += `<div class="win-av" style="--c:${c.color};--tint:${c.tint};top:${cy - big * 1.25}px">${avatarSVG(wind, 'happy')}</div>`;
+  if (!zimo) {
+    html += `<div class="badge" style="top:${cy - big * (me ? 0.95 : 0.05)}px;font-size:${badgeFs}px">${who}</div>`;
+    html += `<div class="big-t" style="top:${cy - big * (me ? 0.5 : 0.0) + (me ? 0 : badgeFs * 1.6)}px;font-size:${big}px">${label}！</div>`;
+  } else {
+    html += `<div class="rib" style="top:${cy - big * 0.55}px;height:${big * 0.75}px;width:${Math.min(W - 40, big * 3.2)}px;font-size:${big * 0.62}px">${label}！</div>`;
+    html += `<div class="badge" style="top:${cy + big * 0.35}px;font-size:${badgeFs}px">${who}</div>`;
+  }
+  el.innerHTML = html;
+  fx.appendChild(el);
+  const life = 2600;
+  setTimeout(() => el.classList.add('out'), life);
+  setTimeout(() => { if (el.parentNode) el.remove(); }, life + 400);
+}
+
 function pop(seat, text, cls = '') {
   const d = document.createElement('div');
   d.className = 'pop ' + cls;
@@ -784,7 +1072,7 @@ function goHome() {
 // ---------- 視窗 ----------
 let modalKind = '';
 function openModal(html) { modalKind = ''; _openModal(html); }
-function _openModal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; $('#modal .modal-box').scrollTop = 0; }
+function _openModal(html) { $('#modal .modal-box').classList.remove('menu-box'); $('#modalBody').innerHTML = html; $('#modal').hidden = false; $('#modal .modal-box').scrollTop = 0; }
 function closeModal() { modalKind = ''; $('#modal').hidden = true; $('#modalBody').innerHTML = ''; }
 function rulesHTML() {
   return `<h2>台數表</h2><table class="rules-table"><tr><th>名稱</th><th>台數</th><th>說明</th></tr>${TAI_TABLE.map(([n, t, d]) => `<tr><td>${n}</td><td>${t}</td><td>${d}</td></tr>`).join('')}</table>
@@ -795,13 +1083,18 @@ function showRules(back) {
   $('#closeRules').onclick = () => (typeof back === 'function' ? back() : closeModal());
 }
 function showMenu() {
+  const st_ = (on) => `<span class="st ${on ? '' : 'off'}">${on ? '開' : '關'}</span>`;
   const html = `<h2>選單</h2>
-    <div class="toggle-row">聲音<button class="btn ${A.settings.muted ? '' : 'green'}" id="tMute">${A.settings.muted ? '關' : '開'}</button></div>
-    <div class="toggle-row">打牌時唸出牌名<button class="btn ${A.settings.callTiles ? 'green' : ''}" id="tCall">${A.settings.callTiles ? '開' : '關'}</button></div>
-    <div class="toggle-row">筒、條角落數字<button class="btn ${prefs.corner ? 'green' : ''}" id="tCorner">${prefs.corner ? '開' : '關'}</button></div>
-    <div class="modal-btns"><button class="btn green big" id="mRules">台數表</button><button class="btn red big" id="mQuit">離開牌局</button></div>
-    <div class="modal-btns"><button class="btn gold big" id="mClose">回到牌桌</button></div>`;
+    <div class="menu-list">
+      <button class="mi" id="mRules"><span>台數表</span><span>›</span></button>
+      <button class="mi" id="tMute"><span>音效</span>${st_(!A.settings.muted)}</button>
+      <button class="mi" id="tCall"><span>打牌時唸出牌名</span>${st_(A.settings.callTiles)}</button>
+      <button class="mi" id="tCorner"><span>筒、條角落數字</span>${st_(prefs.corner)}</button>
+      <button class="mi quit" id="mQuit"><span>離開牌局</span><span>›</span></button>
+      <button class="mi close" id="mClose">關閉選單</button>
+    </div>`;
   openModal(html);
+  $('#modal .modal-box').classList.add('menu-box');
   $('#tMute').onclick = () => { A.settings.muted = !A.settings.muted; prefs.muted = A.settings.muted; savePrefs(); render(); showMenu(); };
   $('#tCall').onclick = () => { A.settings.callTiles = !A.settings.callTiles; prefs.callTiles = A.settings.callTiles; savePrefs(); showMenu(); };
   $('#tCorner').onclick = () => { prefs.corner = !prefs.corner; savePrefs(); render(); showMenu(); };
@@ -1085,3 +1378,14 @@ function fastForward(n, stopBeforeEnd = true) {
   save(); render(); schedule();
 }
 window.__mj = { get G() { return G; }, get ON() { return ON; }, E, render, afterChange, showResult, fastForward };
+
+// 直向手機：提示框最多可以寬到自己名牌的左邊（留 8px），長提示才不會擠成很多行
+function fitPortHint() {
+  const hint = $('#myHint'), me = $('#me'), plate = $('#myBar .me-plate');
+  if (!hint || !me || !plate) return;
+  if (viewMode() !== 'port') { hint.style.removeProperty('--hintMax'); return; }
+  const mr = me.getBoundingClientRect(), pr = plate.getBoundingClientRect();
+  const pl = parseFloat(getComputedStyle(me).paddingLeft) || 0;
+  hint.style.setProperty('--hintMax', Math.max(80, Math.floor(pr.left - mr.left - pl - 8)) + 'px');
+}
+window.addEventListener('resize', () => requestAnimationFrame(fitPortHint));
