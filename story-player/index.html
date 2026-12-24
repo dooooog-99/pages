@@ -424,6 +424,7 @@
       margin: -12px 0;
       position: relative;
       z-index: 1;
+      touch-action: none;
     }
     .progress-bar {
       flex: 1 1 auto;
@@ -448,6 +449,7 @@
       white-space: nowrap;
       overflow: visible;
       pointer-events: none;
+      text-align: right;
     }
     .home-tools { margin-top: 56px; }
     .home-tools + .auth-bar { margin-top: 20px; }
@@ -1834,12 +1836,35 @@
   }
 
   // 播放進度（顯示；點進度條或拖曳會先更新外觀，放開時再一次跳到該位置）
+  function progressLabelSample(dur) {
+    return (dur >= 3600) ? "0:00:00 / 0:00:00" : "00:00 / 00:00";
+  }
+
+  function reserveProgressTextWidth(dur) {
+    const text = $("progress-text");
+    if (!text) return;
+    const sample = progressLabelSample(dur);
+    if (text.getAttribute("data-sample") === sample && text.style.minWidth) return;
+    const prev = text.textContent;
+    const prevMin = text.style.minWidth;
+    text.style.minWidth = "0px";
+    text.textContent = sample;
+    const w = Math.ceil(text.offsetWidth);
+    text.textContent = prev;
+    text.style.minWidth = prevMin;
+    if (w > 0) {
+      text.style.minWidth = w + "px";
+      text.setAttribute("data-sample", sample);
+    }
+  }
+
   function paintProgress(cur, dur) {
     const text = $("progress-text");
     const fill = $("progress-fill");
     if (!text || !fill) return;
     if (cur < 0) cur = 0;
     if (dur > 0 && cur > dur) cur = dur;
+    if (dur > 0) reserveProgressTextWidth(dur);
     const longVideo = dur >= 3600;
     text.textContent = fmtClock(cur, longVideo) + " / " + fmtClock(dur, longVideo);
     fill.style.width = (dur > 0 ? Math.min(100, (cur / dur) * 100) : 0) + "%";
@@ -2128,7 +2153,7 @@
     } catch (e) {}
   }
 
-  function timeFromProgressEvent(e) {
+  function progressBarGeom() {
     const bar = $("progress-bar");
     if (!bar || !ytPlayer) return null;
     let dur = 0;
@@ -2137,22 +2162,32 @@
       if (typeof d === "number" && !isNaN(d) && d > 0) dur = d;
     } catch (err) {}
     if (!(dur > 0)) return null;
+    const r = bar.getBoundingClientRect();
+    if (!(r.width > 0)) return null;
+    return { left: r.left, width: r.width, dur: dur };
+  }
+
+  function timeFromProgressEvent(e, geom) {
+    geom = geom || progressBarGeom();
+    if (!geom || !(geom.dur > 0) || !(geom.width > 0)) return null;
     const src = (e && e.clientX != null) ? e : (e && e.touches && e.touches[0]) || e;
     if (!src || src.clientX == null) return null;
-    const r = bar.getBoundingClientRect();
-    const w = r.width;
-    if (!(w > 0)) return null;
-    const ratio = Math.max(0, Math.min(1, (src.clientX - r.left) / w));
-    return ratio * dur;
+    const ratio = Math.max(0, Math.min(1, (src.clientX - geom.left) / geom.width));
+    return ratio * geom.dur;
   }
 
   function bindProgressSeek(hit) {
     if (!hit) return;
     let dragging = false;
+    let gestureGeom = null;
     function down(e) {
       if (e.button != null && e.button !== 0) return;
-      const t = timeFromProgressEvent(e);
-      if (t == null) return;
+      gestureGeom = progressBarGeom();
+      const t = timeFromProgressEvent(e, gestureGeom);
+      if (t == null) {
+        gestureGeom = null;
+        return;
+      }
       dragging = true;
       e.preventDefault();
       try { if (e.pointerId != null) hit.setPointerCapture(e.pointerId); } catch (err) {}
@@ -2160,27 +2195,37 @@
     }
     function move(e) {
       if (!dragging) return;
-      const t = timeFromProgressEvent(e);
+      const t = timeFromProgressEvent(e, gestureGeom);
       if (t == null) return;
       if (e.cancelable) e.preventDefault();
       previewProgress(t, true);
     }
-    function up(e) {
+    function finish(e, useEventPoint) {
       if (!dragging) return;
       dragging = false;
-      try { if (e.pointerId != null) hit.releasePointerCapture(e.pointerId); } catch (err) {}
-      let t = timeFromProgressEvent(e);
+      try { if (e && e.pointerId != null) hit.releasePointerCapture(e.pointerId); } catch (err) {}
+      let t = null;
+      if (useEventPoint) t = timeFromProgressEvent(e, gestureGeom);
       if (t == null && pendingProgress) t = pendingProgress.t;
+      gestureGeom = null;
       if (t != null) {
         previewProgress(t, false);
         seekToTime(t);
       }
       returnFocusToPage();
     }
+    function up(e) {
+      finish(e, true);
+    }
+    function cancel(e) {
+      // 瀏覽器把橫向拖曳當成捲動時會送 pointercancel，且 clientX 常是 0。
+      // 不要用這個座標去跳轉，改停在手指最後預覽的位置。
+      finish(e, false);
+    }
     hit.addEventListener("pointerdown", down);
     hit.addEventListener("pointermove", move);
     hit.addEventListener("pointerup", up);
-    hit.addEventListener("pointercancel", up);
+    hit.addEventListener("pointercancel", cancel);
   }
 
   function togglePlay() {
