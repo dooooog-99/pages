@@ -1076,6 +1076,11 @@
     return (DATA[0] && DATA[0].featured) ? DATA[0] : null;
   }
 
+  function countUnit(seriesOrId) {
+    const id = (seriesOrId && seriesOrId.id) ? seriesOrId.id : seriesOrId;
+    return id === "shuoshu-stories-1073" ? "部" : "集";
+  }
+
   function homeIndexFromPageSel(page, sel, per) {
     if (featuredSeries()) {
       if (page <= 0) return 0;
@@ -1129,7 +1134,7 @@
     const p = getProgress(s.id);
     if (!p) return "";
     if (p.finished) return "已聽完";
-    return "聽到第 " + Math.min((p.index || 0) + 1, s.videos.length) + " 集";
+    return "聽到第 " + Math.min((p.index || 0) + 1, s.videos.length) + " " + countUnit(s);
   }
 
 
@@ -1189,7 +1194,7 @@
       } else {
         const n = lastP ? Math.min((lastP.index || 0) + 1, series.videos.length) : 1;
         btn.textContent = "▶ 繼續聽 " + series.name;
-        ep.textContent = "第 " + n + " 集";
+        ep.textContent = "第 " + n + " " + countUnit(series);
       }
       btn.appendChild(ep);
       btn.addEventListener("click", function () { startSeries(series.id, true); });
@@ -1238,7 +1243,7 @@
       name.textContent = s.name;
       const meta = document.createElement("span");
       meta.className = "meta2";
-      meta.textContent = "共 " + s.videos.length + " 集";
+      meta.textContent = "共 " + s.videos.length + " " + countUnit(s);
       const st = cardStatus(s);
       if (st) {
         const stEl = document.createElement("span");
@@ -1520,7 +1525,7 @@
     const ep = document.createElement("span");
     ep.className = "ep";
     ep.id = "player-ep";
-    ep.textContent = "第 " + (index + 1) + " 集 / 共 " + total + " 集";
+    ep.textContent = "第 " + (index + 1) + " " + countUnit(series) + " / 共 " + total + " " + countUnit(series);
     title.appendChild(sname);
     title.appendChild(ep);
     head.appendChild(btnHome);
@@ -1658,7 +1663,7 @@
     if (!playCtx) return;
     const { series, index } = playCtx;
     const ep = $("player-ep");
-    if (ep) ep.textContent = "第 " + (index + 1) + " 集 / 共 " + series.videos.length + " 集";
+    if (ep) ep.textContent = "第 " + (index + 1) + " " + countUnit(series) + " / 共 " + series.videos.length + " " + countUnit(series);
     const sname = $("player-sname");
     if (sname) sname.textContent = series.name;
     const prev = $("btn-prev");
@@ -1774,9 +1779,11 @@
   }
 
   function onPlayerError() {
+    const unit = (playCtx && playCtx.series) ? countUnit(playCtx.series) : "集";
+    const msg = "這" + unit + "暫時不能播放，請按下一集";
     const ph = $("yt-placeholder");
-    if (ph) ph.textContent = "這集暫時不能播放，請按下一集";
-    coverPlayer("這集暫時不能播放，請按下一集");
+    if (ph) ph.textContent = msg;
+    coverPlayer(msg);
   }
 
   function syncToggleLabel() {
@@ -1952,11 +1959,12 @@
         const pr = item.progress || {};
         const total = s.videos.length;
         const n = Math.min((pr.index || 0) + 1, total);
+        const unit = countUnit(s);
         const tr = document.createElement("tr");
         tr.setAttribute("data-id", s.id);
         const cells = [
           s.name,
-          "第 " + n + " 集 / 共 " + total + " 集",
+          "第 " + n + " " + unit + " / 共 " + total + " " + unit,
           pr.finished ? "—" : fmtClock(pr.seconds || 0, (pr.seconds || 0) >= 3600),
           fmtTaipei(pr.updatedAt),
           pr.finished ? "已聽完" : "聽到一半"
@@ -1967,10 +1975,10 @@
             // 「第 N 集 /」與「共 M 集」各自不拆開，只能在斜線後換行
             const a = document.createElement("span");
             a.className = "u";
-            a.textContent = "第 " + n + " 集 /";
+            a.textContent = "第 " + n + " " + unit + " /";
             const b2 = document.createElement("span");
             b2.className = "u";
-            b2.textContent = "共 " + total + " 集";
+            b2.textContent = "共 " + total + " " + unit;
             td.appendChild(a);
             td.appendChild(document.createTextNode(" "));
             td.appendChild(b2);
